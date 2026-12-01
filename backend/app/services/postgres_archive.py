@@ -51,7 +51,7 @@ def build_pg_dump_args(target: PostgreSQLTarget, options: DumpOptions) -> list[s
     if not 1 <= options.jobs <= 32:
         raise ValueError("Dump parallelism must be between 1 and 32.")
     archive = Path(options.archive_directory)
-    if archive.exists() and any(archive.iterdir()):
+    if archive.exists() and (not archive.is_dir() or any(archive.iterdir())):
         raise ValueError("Dump archive directory must be empty or not yet created.")
 
     args = [
