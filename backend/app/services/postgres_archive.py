@@ -73,7 +73,7 @@ def build_pg_restore_args(target: PostgreSQLTarget, options: RestoreOptions) -> 
     archive = Path(options.archive_directory)
     if not archive.is_dir():
         raise ValueError("The completed directory archive does not exist.")
-    args = ["--format=directory", f"--jobs={options.jobs}", "--exit-on-error"]
+    args = ["--format=directory", f"--jobs={options.jobs}", "--exit-on-error", "--no-tablespaces"]
     args.extend(_connection_args(target))
     args.extend(["--dbname", target.database])
     if options.no_owner:
