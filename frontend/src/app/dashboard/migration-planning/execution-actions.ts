@@ -13,7 +13,7 @@ async function token() {
 
 export async function startMigrationRun(projectId: string, planId: string, batchSize: number, writeStrategy: "INSERT_ONLY" | "UPSERT") {
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs`, await token(), {
-    method: "POST", body: JSON.stringify({ batch_size: batchSize, write_strategy: writeStrategy }),
+    method: "POST", body: JSON.stringify({ batch_size: batchSize, write_strategy: writeStrategy, pipeline_version: "pg_dump_restore_v1" }),
   });
 }
 export async function listMigrationRuns(projectId: string, planId: string) {
