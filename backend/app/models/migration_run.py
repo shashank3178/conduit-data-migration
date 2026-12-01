@@ -17,7 +17,7 @@ class MigrationRun(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     plan_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("migration_plans.id", ondelete="CASCADE"), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued")
-    pipeline_version: Mapped[str] = mapped_column(String(32), nullable=False, default="row_copy")
+    pipeline_version: Mapped[str] = mapped_column(String(32), nullable=False, default="pg_dump_restore_v1")
     stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     stage_attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     stage_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
