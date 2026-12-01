@@ -204,6 +204,7 @@ def _persist_progress(run_id: uuid.UUID, stage_id: uuid.UUID, line: str, started
         stage.heartbeat_at = now
         stage.metrics = {
             **(stage.metrics or {}),
+            **(base_metrics or {}),
             "elapsed_seconds": round(time.monotonic() - started, 1),
             "last_output": line[-500:],
             "reported_rows": last_count,
@@ -291,6 +292,13 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
             last_persist = time.monotonic()
             last_line = ""
             last_count = None
+            progress_metrics = {
+                "table_jobs": table_jobs, "index_jobs": index_jobs,
+                "restore_jobs": max(1, min(index_jobs, total_budget)),
+                "split_tables_larger_than_bytes": split_bytes,
+                "pgcopydb_version": options.get("pgcopydb_version"),
+            }
+            _persist_progress(run_id, stage_id, "Starting pgcopydb clone", started, None, progress_metrics)
             while process.poll() is None:
                 if _cancel_requested(run_id):
                     if os.name == "nt":
