@@ -81,9 +81,9 @@ def _client_version(executable: str) -> tuple[int, int, int]:
         raise PostgreSQLToolError(
             f"Unable to inspect PostgreSQL client binary {Path(executable).name}."
         ) from exc
-    match = re.search(r"\\b(\\d+)\\.(\\d+)(?:\\.(\\d+))?", result.stdout or result.stderr)
+    match = re.search(r"\b(\d+)\.(\d+)(?:\.(\d+))?", result.stdout or result.stderr)
     if not match:
-        match = re.search(r"\\b(\\d+)(?:\\.(\\d+))?", result.stdout or result.stderr)
+        match = re.search(r"\b(\d+)(?:\.(\d+))?", result.stdout or result.stderr)
     if not match:
         raise PostgreSQLToolError(f"Could not parse PostgreSQL client version for {Path(executable).name}.")
     major = int(match.group(1))
