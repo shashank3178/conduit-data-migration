@@ -364,7 +364,10 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             target_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
         if source_version < 90600 or target_version < 90600:
             raise RuntimeError("pgcopydb engine requires PostgreSQL 9.6 or newer on both endpoints.")
-        source_major, target_major = source_version // 10000, target_version // 10000\n        if target_major < source_major:\n            raise RuntimeError("pgcopydb supports same-major or forward-major migrations; downgrade migrations require a separate schema/type conversion workflow.")\n        compatibility = "same-major" if source_major == target_major else "forward-cross-major"
+        source_major, target_major = source_version // 10000, target_version // 10000
+        if target_major < source_major:
+            raise RuntimeError("pgcopydb supports same-major or forward-major migrations; downgrade migrations require a separate schema/type conversion workflow.")
+        compatibility = "same-major" if source_major == target_major else "forward-cross-major"
         extensions = _extension_report(source, target)
         src_capacity = _capacity(source)
         dst_capacity = _capacity(target)
