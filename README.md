@@ -39,7 +39,7 @@ Browser (Next.js) → Auth0 session/server actions → FastAPI /api/v1 (JWT RS25
 The native pipeline is PostgreSQL-to-PostgreSQL logical archive migration. It is not CDC/continuous replication and does not provide zero-downtime cutover. The archive contains PostgreSQL extension declarations, not extension binaries; install compatible extension packages on the destination server before production runs.
 ## Local setup (Windows PowerShell)
 
-Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, Docker Desktop/Compose, PostgreSQL client tools matching or newer than the source server, and an Auth0 application/API.
+Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, Docker Desktop/Compose, PostgreSQL client tools matching the source and destination server major version, and an Auth0 application/API.
 
 ### 1. Clone and configure
 ~~~powershell
@@ -207,7 +207,7 @@ Documentation uses product step/domain names rather than historical phase number
 
 ### Native pipeline configuration
 
-Install PostgreSQL client binaries on every worker and ensure `pg_dump` and `pg_restore` are on PATH. On Windows, set `CONDUIT_PG_BIN_DIR` to the PostgreSQL `bin` directory. Set `CONDUIT_ARTIFACT_ROOT` to a persistent directory shared by all workers (for example, a mounted volume); the default is `backend/storage/migration-artifacts` and is suitable only for a single-host development setup. Tune `CONDUIT_PG_DUMP_JOBS` and `CONDUIT_PG_RESTORE_JOBS` independently (defaults: 4; maximum: 32). `CONDUIT_PG_DUMP_COMPRESSION` defaults to 0 for throughput and accepts 0–9; increase it when artifact storage or network transfer is the bottleneck. Configure `CONDUIT_PG_TOOL_TIMEOUT_SECONDS` (default 86400) and `CONDUIT_ARTIFACT_CHECKSUM_WORKERS` (default 4, maximum 16). Artifact checksums are computed concurrently after dump completion and verified before a resumed restore. Ensure artifact storage has capacity for the full compressed/logical archive plus working space.
+Install PostgreSQL client binaries matching the source/target server major version on every worker and ensure `pg_dump` and `pg_restore` are on PATH. On Windows, set `CONDUIT_PG_BIN_DIR` to the PostgreSQL `bin` directory. Set `CONDUIT_ARTIFACT_ROOT` to a persistent directory shared by all workers (for example, a mounted volume); the default is `backend/storage/migration-artifacts` and is suitable only for a single-host development setup. Tune `CONDUIT_PG_DUMP_JOBS` and `CONDUIT_PG_RESTORE_JOBS` independently (defaults: 4; maximum: 32). `CONDUIT_PG_DUMP_COMPRESSION` defaults to 0 for throughput and accepts 0–9; increase it when artifact storage or network transfer is the bottleneck. Configure `CONDUIT_PG_TOOL_TIMEOUT_SECONDS` (default 86400) and `CONDUIT_ARTIFACT_CHECKSUM_WORKERS` (default 4, maximum 16). Artifact checksums are computed concurrently after dump completion and verified before a resumed restore. Ensure artifact storage has capacity for the full compressed/logical archive plus working space.
 
 ### Native migration throughput and size metrics
 
