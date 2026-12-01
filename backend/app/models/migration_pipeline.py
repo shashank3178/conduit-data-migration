@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,12 +33,13 @@ class MigrationRunStage(Base):
 class MigrationArtifact(Base):
     __tablename__ = "migration_artifacts"
     __table_args__ = (
+        UniqueConstraint("run_id", name="uq_migration_artifacts_run"),
         Index("ix_migration_artifacts_run", "run_id"),
         Index("ix_migration_artifacts_state", "state", "expires_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("migration_runs.id", ondelete="CASCADE"), nullable=False, unique=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("migration_runs.id", ondelete="CASCADE"), nullable=False)
     storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
     archive_format: Mapped[str] = mapped_column(String(20), nullable=False, default="directory")
     state: Mapped[str] = mapped_column(String(20), nullable=False, default="writing")
