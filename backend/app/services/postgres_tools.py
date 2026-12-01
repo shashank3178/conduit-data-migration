@@ -136,6 +136,11 @@ class PostgreSQLToolchain:
     restore_version: tuple[int, int, int]
 
 
+def _release_major(version: tuple[int, int, int]) -> int:
+    # Before PostgreSQL 10, major releases were named 9.x; preserve 9.6 vs 9.5 ordering.
+    return version[0] * 100 + version[1] if version[0] < 10 else version[0]
+
+
 def resolve_postgres_toolchain(source_major: int, destination_major: int, *, minimum_dump_major: int | None = None) -> PostgreSQLToolchain:
     if destination_major < source_major:
         raise PostgreSQLToolError(
@@ -155,14 +160,14 @@ def resolve_postgres_toolchain(source_major: int, destination_major: int, *, min
     restores = available_versions("pg_restore")
     pairs = []
     for dump_version, dump_path in dumps:
-        if not max(source_major, minimum_dump_major or source_major) <= dump_version[0] <= destination_major:
+        if not max(source_major, minimum_dump_major or source_major) <= _release_major(dump_version) <= destination_major:
             continue
         for restore_version, restore_path in restores:
-            if dump_version[0] <= restore_version[0] <= destination_major:
+            if _release_major(dump_version) <= _release_major(restore_version) <= destination_major:
                 pairs.append((dump_version, restore_version, dump_path, restore_path))
     if not pairs:
-        dump_found = sorted({version[0] for version, _ in dumps})
-        restore_found = sorted({version[0] for version, _ in restores})
+        dump_found = sorted({_release_major(version) for version, _ in dumps})
+        restore_found = sorted({_release_major(version) for version, _ in restores})
         raise PostgreSQLToolError(
             "No compatible PostgreSQL client pair is installed for "
             f"source major {source_major} and destination major {destination_major}. "
