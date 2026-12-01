@@ -74,6 +74,23 @@ validation durations, end-to-end duration, MiB/s and the complete validation
 report. Temporary databases and artifacts are removed by default; pass
 `--keep-databases` to retain the databases for inspection.
 
+
+### Recorded CI benchmark baseline
+
+The completed GitHub Actions run used PostgreSQL 18.7 on a hosted Linux runner,
+four dump/restore jobs, 512-byte generated payloads, and 100,000-row fingerprint
+chunks. Source and destination ran on the same host; seed time is excluded.
+
+| Rows | Source DB size | Archive size | Dump | Restore | Validation | End-to-end |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 70.7 MB | 54.7 MB | 0.290 s | 0.335 s | 0.046 s | 0.814 s |
+| 500,000 | 317.0 MB | 273.8 MB | 1.382 s | 2.047 s | 0.045 s | 3.682 s |
+| 1,000,000 | 624.9 MB | 547.8 MB | 4.775 s | 3.866 s | 0.050 s | 8.999 s |
+
+All three validation runs passed. These are repeatable smoke/scale-regression
+measurements on a shared CI host, not a production SLA or a TB-scale claim;
+they do not model separate source/destination hosts or a constrained WAN link.
+
 The default scale ladder (100k, 1m, 5m rows with 512-byte payloads) can require
 multiple gigabytes of free disk. Start with smaller values when testing locally.
 Use a dedicated PostgreSQL host and storage volume for performance conclusions;
