@@ -460,21 +460,28 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 run.heartbeat_at = datetime.now(UTC)
                 db.commit()
                 return
-            if artifact and artifact.state == "completed":
-                unfinished_artifact = db.query(MigrationRunStage).filter_by(
-                    run_id=run.id, stage="artifact", status="running"
-                ).order_by(MigrationRunStage.created_at.desc()).first()
-                if unfinished_artifact:
-                    unfinished_artifact.status = "completed"
-                    unfinished_artifact.finished_at = artifact.completed_at or datetime.now(UTC)
-                    unfinished_artifact.heartbeat_at = unfinished_artifact.finished_at
-                    unfinished_artifact.metrics = {
+            running_stages = db.query(MigrationRunStage).filter_by(
+                run_id=run.id, status="running"
+            ).all()
+            for unfinished_stage in running_stages:
+                now = datetime.now(UTC)
+                if artifact and artifact.state == "completed" and unfinished_stage.stage == "artifact":
+                    unfinished_stage.status = "completed"
+                    unfinished_stage.finished_at = artifact.completed_at or now
+                    unfinished_stage.heartbeat_at = unfinished_stage.finished_at
+                    unfinished_stage.metrics = {
                         "archive_bytes": artifact.bytes,
                         "checksum_sha256": artifact.checksum_sha256,
                         "file_count": (artifact.manifest or {}).get("file_count", 0),
                         "recovered_after_worker_restart": True,
                     }
-                    db.commit()
+                else:
+                    unfinished_stage.status = "interrupted"
+                    unfinished_stage.finished_at = now
+                    unfinished_stage.heartbeat_at = now
+                    unfinished_stage.error_code = "WORKER_INTERRUPTED"
+            if running_stages:
+                db.commit()
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if not reuse_completed_artifact:
