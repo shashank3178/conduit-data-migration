@@ -67,6 +67,8 @@ def _object_snapshot(conn) -> dict[str, dict]:
         """,
         "relation": """
             SELECT n.nspname, c.relname, c.relkind, c.relpersistence,
+                   c.relrowsecurity,c.relforcerowsecurity,c.reloptions,
+                   COALESCE(pg_get_expr(c.relpartbound,c.oid),''),
                    COALESCE(parent_ns.nspname || '.' || parent.relname, '') AS parent
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             LEFT JOIN pg_inherits i ON i.inhrelid=c.oid
@@ -120,6 +122,14 @@ def _object_snapshot(conn) -> dict[str, dict]:
               AND NOT EXISTS (SELECT 1 FROM pg_depend d
                 WHERE d.classid='pg_class'::regclass AND d.objid=i.oid AND d.deptype='e')
             ORDER BY 1,2,3
+        """,
+        "partitioning": """
+            SELECT n.nspname,c.relname,pt.partstrat,pg_get_partkeydef(c.oid),
+                   COALESCE(pg_get_expr(pt.partexprs,pt.partrelid),'')
+            FROM pg_partitioned_table pt JOIN pg_class c ON c.oid=pt.partrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+            ORDER BY 1,2
         """,
         "view": """
             SELECT n.nspname,c.relname,c.relkind,pg_get_viewdef(c.oid,true)
@@ -201,6 +211,7 @@ def _object_snapshot(conn) -> dict[str, dict]:
     identity_columns = {
         "schema": (0,), "relation": (0, 1, 2), "column": (0, 1, 2),
         "constraint": (0, 1, 2), "index": (0, 1, 2), "view": (0, 1),
+        "partitioning": (0, 1),
         "routine": (0, 1, 2), "aggregate": (0, 1, 2), "domain": (0, 1),
         "policy": (0, 1, 2), "enum": (0, 1, 2), "trigger": (0, 1, 2),
         "extension": (0,), "sequence_definition": (0, 1),
@@ -238,7 +249,7 @@ def _leaf_tables(conn) -> list[tuple[str, str]]:
     rows = conn.execute("""
         SELECT n.nspname,c.relname
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE c.relkind='r'
+        WHERE c.relkind IN ('r','m')
           AND n.nspname NOT IN ('pg_catalog','information_schema')
           AND n.nspname NOT LIKE 'pg_toast%'
           AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid=c.oid)
