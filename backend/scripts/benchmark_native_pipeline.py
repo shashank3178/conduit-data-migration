@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -203,9 +204,15 @@ def run_benchmark(admin_dsn: str, row_counts: list[int], jobs: int, payload_byte
                 _drop_database(admin_dsn, destination_db)
                 _drop_database(admin_dsn, source_db)
             shutil.rmtree(archive_root, ignore_errors=True)
+    with psycopg.connect(admin_dsn) as admin:
+        server_version = admin.execute("SHOW server_version").fetchone()[0]
     return {
         "benchmark": "conduit-native-postgres-pipeline",
         "created_at": datetime.now(UTC).isoformat(),
+        "platform": platform.platform(),
+        "cpu_count": os.cpu_count(),
+        "postgres_server_version": server_version,
+        "artifact_storage_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
         "postgres_client_dump_version": subprocess.run(
             [_tool("pg_dump"), "--version"], capture_output=True, text=True, check=True
         ).stdout.strip(),
