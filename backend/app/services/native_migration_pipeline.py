@@ -166,15 +166,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('lc_collate'),
                    pg_database_size(current_database())
         """).fetchone()
-        selected_size_query = sql.SQL(
-            "SELECT COALESCE(SUM(pg_total_relation_size(c.oid::regclass)), 0) "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE (n.nspname, c.relname) IN ({})"
-        ).format(sql.SQL(", ").join(sql.SQL("(%s, %s)") for _ in selected_tables))
-        selected_size_params = [
-            value for table in selected_tables for value in (table.source_schema, table.source_table)
-        ]
-        selected_source_size = int(source.execute(selected_size_query, selected_size_params).fetchone()[0])
+
 
     with psycopg.connect(
         host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
@@ -207,7 +199,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "destination_encoding": destination_info[1],
         "source_collation": source_info[2],
         "destination_collation": destination_info[2],
-        "source_size_bytes": selected_source_size,
+        "source_size_bytes": int(source_info[3]),
         "source_database_size_bytes": int(source_info[3]),
         "destination_initial_size_bytes": int(destination_info[3]),
         "destination_user_objects": int(destination_info[4]),
@@ -244,23 +236,26 @@ def _verify_artifact(path: Path, artifact: MigrationArtifact) -> None:
 
 
 def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
-    tables = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).order_by(
+    candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
         MigrationPlanTable.source_schema, MigrationPlanTable.source_table
     ).all()
-    if not tables:
-        raise ValueError("The migration plan has no selected tables.")
-    unsupported = [
-        t for t in tables
-        if t.source_table_type != "table"
-        or (t.source_schema, t.source_table) != (t.destination_schema, t.destination_table)
-    ]
-    if unsupported:
-        names = ", ".join(f"{t.source_schema}.{t.source_table}" for t in unsupported[:5])
+    regular_tables = [table for table in candidates if table.source_table_type == "table"]
+    selected = [table for table in regular_tables if table.selected]
+    if not regular_tables:
+        raise ValueError("Discovery did not find any regular source tables.")
+    if len(selected) != len(regular_tables):
         raise ValueError(
-            "Native pg_dump/pg_restore currently requires regular tables with unchanged schema/table names: "
-            + names
+            "The native pg_dump/pg_restore pipeline migrates the complete database to preserve dependencies. "
+            f"Select all {len(regular_tables)} discovered regular tables; {len(selected)} are currently selected."
         )
-    return tables
+    renamed = [
+        table for table in selected
+        if (table.source_schema, table.source_table) != (table.destination_schema, table.destination_table)
+    ]
+    if renamed:
+        names = ", ".join(f"{table.source_schema}.{table.source_table}" for table in renamed[:5])
+        raise ValueError("Native restore preserves source schema/table names; rename mappings are unsupported: " + names)
+    return selected
 
 
 def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID):
@@ -371,7 +366,6 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             dump_options = DumpOptions(
                 archive_directory=archive_path,
                 jobs=max(1, min(32, int(os.getenv("CONDUIT_PG_DUMP_JOBS", "4")))),
-                tables=tuple((t.source_schema, t.source_table) for t in selected_tables),
             )
             _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
             dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
