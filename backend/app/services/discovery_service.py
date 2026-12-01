@@ -1,9 +1,11 @@
+import logging
 import uuid
 from datetime import UTC, datetime
 
 import psycopg
 from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import OperationalError as SQLAlchemyOperationalError
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
@@ -13,6 +15,7 @@ from app.models.user import User
 from app.services.connection_service import decrypt_password, get_connection
 
 SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+logger = logging.getLogger(__name__)
 
 
 def _engine_for(connection: DatabaseConnection):
@@ -34,9 +37,15 @@ def _engine_for(connection: DatabaseConnection):
 
 def _safe_error(exc: Exception) -> str:
     # Avoid returning DSNs, usernames, or credentials in exception text.
-    if isinstance(exc, psycopg.OperationalError):
-        return "Could not connect to PostgreSQL. Verify host, port, database, credentials, network access, and SSL settings."
-    return f"Database discovery failed ({type(exc).__name__}). Check database permissions and retry."
+    original = getattr(exc, "orig", exc)
+    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    if isinstance(exc, (psycopg.OperationalError, SQLAlchemyOperationalError)):
+        if sqlstate:
+            return f"PostgreSQL discovery operation failed (SQLSTATE {sqlstate}). Check the backend log for the failing operation."
+        return "Could not connect to PostgreSQL. Verify host, port, database, credentials, network access, and SSL settings. Check the backend log for details."
+    if sqlstate:
+        return f"PostgreSQL discovery query failed (SQLSTATE {sqlstate}). Check the backend log for the failing operation."
+    return f"Database discovery failed ({type(exc).__name__}). Check the backend log for details."
 
 
 def _plain(value):
@@ -185,6 +194,7 @@ def discover(db: Session, user: User, project_id: uuid.UUID, connection_id: uuid
             db.refresh(snapshot)
             return snapshot
     except Exception as exc:
+        logger.exception("Database discovery failed for connection %s", connection.id)
         db.rollback()
         existing = db.query(DiscoverySnapshot).filter_by(connection_id=connection.id).first()
         if existing:
