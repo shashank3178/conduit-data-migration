@@ -1,0 +1,74 @@
+from pathlib import Path
+
+import pytest
+
+from app.services.postgres_archive import (
+    DumpOptions,
+    PostgreSQLTarget,
+    RestoreOptions,
+    build_pg_dump_args,
+    build_pg_restore_args,
+)
+
+
+TARGET = PostgreSQLTarget(
+    host="db.example", port=5432, database="warehouse", username="migration_user"
+)
+
+
+def test_dump_builder_uses_directory_archive_and_parallel_jobs(tmp_path):
+    archive = tmp_path / "dump"
+    args = build_pg_dump_args(
+        TARGET, DumpOptions(archive_directory=archive, jobs=6, schemas=("sales", "audit"))
+    )
+
+    assert "--format=directory" in args
+    assert "--jobs=6" in args
+    assert f"--file={archive}" in args
+    assert args[args.index("--schema") + 1] == "sales"
+    assert args[args.index("--schema", args.index("--schema") + 1) + 1] == "audit"
+    assert "--no-password" in args
+    assert "warehouse" in args
+
+
+def test_dump_builder_rejects_invalid_parallelism_and_nonempty_archive(tmp_path):
+    with pytest.raises(ValueError, match="parallelism"):
+        build_pg_dump_args(TARGET, DumpOptions(tmp_path / "dump", jobs=0))
+
+    archive = tmp_path / "existing"
+    archive.mkdir()
+    (archive / "toc.dat").write_text("already exists")
+    with pytest.raises(ValueError, match="must be empty"):
+        build_pg_dump_args(TARGET, DumpOptions(archive))
+
+
+def test_restore_builder_does_not_enable_destructive_flags_by_default(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    args = build_pg_restore_args(TARGET, RestoreOptions(archive, jobs=4))
+
+    assert "--jobs=4" in args
+    assert "--exit-on-error" in args
+    assert "--no-owner" in args
+    assert "--no-acl" in args
+    assert "--clean" not in args
+    assert "--if-exists" not in args
+
+
+def test_restore_builder_requires_explicit_replace_mode(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    args = build_pg_restore_args(
+        TARGET, RestoreOptions(archive, replace_objects=True)
+    )
+
+    assert "--clean" in args
+    assert "--if-exists" in args
+
+
+def test_archive_paths_and_schema_values_are_validated(tmp_path):
+    with pytest.raises(ValueError, match="does not exist"):
+        build_pg_restore_args(TARGET, RestoreOptions(tmp_path / "missing"))
+
+    with pytest.raises(ValueError, match="Schema names"):
+        build_pg_dump_args(TARGET, DumpOptions(tmp_path / "dump", schemas=("",)))
