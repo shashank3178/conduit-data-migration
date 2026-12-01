@@ -733,11 +733,11 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
 
 def _server_major(version_num: int) -> int:
     # PostgreSQL 9.x used 9.5/9.6 major releases; PostgreSQL 10+ uses one integer.
-    return version_num // 100 if version_num < 100000 else version_num // 10000
+    return version_num // 100 if version_num < 100000 else (version_num // 10000) * 100
 
 
 def _version_release_major(version: tuple[int, int, int]) -> int:
-    return version[0] * 100 + version[1] if version[0] < 10 else version[0]
+    return version[0] * 100 + version[1] if version[0] < 10 else version[0] * 100
 
 
 def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID, *, executable: str | None = None):
