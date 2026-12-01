@@ -321,6 +321,15 @@ def download_run_report_csv(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: u
         "skipped_rows": run.skipped_rows, "failed_rows": run.failed_rows,
         "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
     })
+    latest_validation = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_finished"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    if latest_validation and isinstance(latest_validation.details, dict):
+        writer.writerow({
+            "record_type": "validation",
+            "validation_status": run.validation_status,
+            "validation_details": json.dumps(latest_validation.details.get("validation")),
+        })
     tables = db.query(MigrationRunTable).filter_by(run_id=run.id).order_by(MigrationRunTable.source_schema, MigrationRunTable.source_table).all()
     validation_events = db.query(MigrationRunEvent).filter_by(
         run_id=run.id, event_type="validation_finished"
