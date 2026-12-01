@@ -57,7 +57,9 @@ jobs:
           app/services/postgres_archive.py
           app/services/postgres_tools.py
           app/services/migration_plan_service.py
+      - name: Inspect Alembic heads
+        run: alembic heads
       - name: Apply Alembic migrations
-        run: alembic upgrade head
+        run: alembic upgrade heads
       - name: Run backend tests
         run: pytest -q
