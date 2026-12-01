@@ -127,7 +127,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   async function start() {
     setBusy(true);
     try {
-      const run = await startMigrationRun(projectId, planId, 1000, "INSERT_ONLY");
+      const run = await startMigrationRun(projectId, planId);
       await refresh(run.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not queue native migration.");
