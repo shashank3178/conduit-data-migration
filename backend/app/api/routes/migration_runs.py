@@ -214,8 +214,13 @@ def get_run_report(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
     }
     return {
         "run": {
-            "id": str(run.id), "status": run.status, "write_strategy": run.write_strategy,
-            "batch_size": run.batch_size, "total_rows": run.total_rows,
+            "id": str(run.id), "status": run.status, "pipeline_version": run.pipeline_version,
+            "stage": run.stage, "source_size_bytes": run.source_size_bytes,
+            "archive_size_bytes": run.archive_size_bytes, "restored_size_bytes": run.restored_size_bytes,
+            "dump_duration_ms": run.dump_duration_ms, "restore_duration_ms": run.restore_duration_ms,
+            "dump_throughput_mib_s": run.dump_throughput_mib_s,
+            "restore_throughput_mib_s": run.restore_throughput_mib_s,
+            "write_strategy": run.write_strategy, "batch_size": run.batch_size, "total_rows": run.total_rows,
             "inserted_rows": run.inserted_rows, "updated_rows": run.updated_rows,
             "skipped_rows": run.skipped_rows, "failed_rows": run.failed_rows,
             "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
@@ -279,11 +284,20 @@ def download_run_report_csv(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: u
         "record_type", "source", "destination", "status", "total_rows",
         "inserted_rows", "updated_rows", "skipped_rows", "failed_rows",
         "validation_status", "mismatch_rows", "validation_details",
+        "pipeline_version", "stage", "source_size_bytes", "archive_size_bytes",
+        "restored_size_bytes", "dump_duration_ms", "restore_duration_ms",
+        "dump_throughput_mib_s", "restore_throughput_mib_s",
         "source_key", "error_type", "error_message",
     ])
     writer.writeheader()
     writer.writerow({
-        "record_type": "run", "status": run.status, "total_rows": run.total_rows,
+        "record_type": "run", "status": run.status, "pipeline_version": run.pipeline_version,
+        "stage": run.stage, "source_size_bytes": run.source_size_bytes,
+        "archive_size_bytes": run.archive_size_bytes, "restored_size_bytes": run.restored_size_bytes,
+        "dump_duration_ms": run.dump_duration_ms, "restore_duration_ms": run.restore_duration_ms,
+        "dump_throughput_mib_s": run.dump_throughput_mib_s,
+        "restore_throughput_mib_s": run.restore_throughput_mib_s,
+        "total_rows": run.total_rows,
         "inserted_rows": run.inserted_rows, "updated_rows": run.updated_rows,
         "skipped_rows": run.skipped_rows, "failed_rows": run.failed_rows,
         "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
