@@ -31,6 +31,7 @@ from app.schemas.migration_run import (
     MigrationRunTableResponse,
 )
 from app.services.migration_plan_service import get_plan
+from app.services.migration_engines import select_engine
 
 router = APIRouter(prefix="/projects/{project_id}/migration-plans/{plan_id}/runs", tags=["Migration execution"])
 
@@ -50,6 +51,12 @@ def start_run(
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     plan = get_plan(db, user, project_id, plan_id)
+    select_engine(
+        payload.pipeline_version,
+        full_database=True,
+        selective_tables=False,
+        conflict_policy=payload.conflict_policy,
+    )
     if plan.status != "ready":
         raise HTTPException(status_code=409, detail="Validate the native migration plan before starting execution.")
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
