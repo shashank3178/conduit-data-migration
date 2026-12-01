@@ -11,9 +11,13 @@ async function token() {
   return result.token;
 }
 
-export async function startMigrationRun(projectId: string, planId: string) {
+export async function startMigrationRun(
+  projectId: string,
+  planId: string,
+  options: { conflict_policy: "fail" | "replace"; ownership_mode: "current_user" | "preserve"; privilege_mode: "omit" | "preserve" },
+) {
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs`, await token(), {
-    method: "POST", body: JSON.stringify({ pipeline_version: "pg_dump_restore_v1" }),
+    method: "POST", body: JSON.stringify({ pipeline_version: "pg_dump_restore_v1", ...options }),
   });
 }
 export async function listMigrationRuns(projectId: string, planId: string) {
