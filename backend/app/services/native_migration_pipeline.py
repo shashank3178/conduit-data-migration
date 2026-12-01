@@ -267,11 +267,6 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         installed_extensions = dict(destination.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
-        available_extensions = {}
-        for extension_name, extension_version in destination.execute(
-            "SELECT name, version FROM pg_available_extension_versions"
-        ).fetchall():
-            available_extensions.setdefault(extension_name, set()).add(extension_version)
         destination_capacity = destination.execute("""
             SELECT current_setting('max_connections')::int,
                    (SELECT count(*)::int FROM pg_stat_activity),
@@ -298,12 +293,15 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
     incompatible_extensions = []
     for name, version in source_extensions.items():
         installed_version = installed_extensions.get(name)
-        if installed_version and installed_version != version:
-            incompatible_extensions.append(f"{name} installed={installed_version}, source={version}")
-        elif not installed_version and version not in available_extensions.get(name, set()):
-            incompatible_extensions.append(f"{name} ({version}) unavailable")
+        if installed_version != version:
+            incompatible_extensions.append(
+                f"{name} target={installed_version or 'not installed'}, source={version}"
+            )
     if incompatible_extensions:
-        raise ValueError("Destination server lacks compatible PostgreSQL extensions: " + ", ".join(incompatible_extensions))
+        raise ValueError(
+            "Install matching PostgreSQL extensions on the destination before migration: "
+            + ", ".join(incompatible_extensions)
+        )
     if not destination_info[6]:
         raise ValueError("Destination role requires CREATE privilege on the public schema.")
     if destination_info[4] > 0:
