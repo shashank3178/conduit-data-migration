@@ -13,7 +13,10 @@ from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
 from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
 from app.services.native_migration_pipeline import PIPELINE_VERSION, execute_native_run
-from app.services.native_migration_validation import execute_native_validation, process_pending_validations
+from app.services.native_migration_validation import (
+    execute_native_validation,
+    process_pending_validations,
+)
 
 _shutdown = False
 
