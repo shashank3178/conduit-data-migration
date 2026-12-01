@@ -108,13 +108,13 @@ def resolve_postgres_tool(name: str, *, minimum_major: int | None = None) -> str
             version = _client_version(candidate)
         except PostgreSQLToolError:
             continue
-        if minimum_major is None or _release_major(version) >= minimum_major:
+        if minimum_major is None or version[0] >= minimum_major:
             compatible.append((version, candidate))
     if not compatible:
         discovered = []
         for path in candidates:
             try:
-                discovered.append(f"{Path(path).parent.name} ({_release_major(_client_version(path))})")
+                discovered.append(f"{Path(path).parent.name} ({_client_version(path)[0]})")
             except PostgreSQLToolError:
                 discovered.append(f"{Path(path).parent.name} (unusable)")
         found = ", ".join(discovered)
@@ -138,7 +138,7 @@ class PostgreSQLToolchain:
 
 def _release_major(version: tuple[int, int, int]) -> int:
     # Before PostgreSQL 10, major releases were named 9.x; preserve 9.6 vs 9.5 ordering.
-    return version[0] * 100 + version[1] if version[0] < 10 else version[0]
+    return version[0] * 100 + version[1] if version[0] < 10 else version[0] * 100
 
 
 def resolve_postgres_toolchain(source_major: int, destination_major: int, *, minimum_dump_major: int | None = None) -> PostgreSQLToolchain:
