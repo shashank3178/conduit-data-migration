@@ -12,9 +12,9 @@ import json
 import logging
 import os
 import time
-from types import SimpleNamespace
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import psycopg
 from psycopg import sql
