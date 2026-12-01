@@ -54,29 +54,18 @@ def start_run(
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
     if not selected:
         raise HTTPException(status_code=422, detail="Select at least one source table.")
-    if any(not table.destination_exists for table in selected):
-        raise HTTPException(status_code=409, detail="Apply destination DDL before migrating rows.")
-    if payload.write_strategy == "UPSERT":
-        for table in selected:
-            pk = (table.source_primary_key or {}).get("constrained_columns") or []
-            included = {
-                row.source_column for row in db.query(MigrationColumnMapping).filter_by(
-                    plan_table_id=table.id, included=True
-                ).all()
-            }
-            if not pk or any(key not in included for key in pk):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"UPSERT requires every primary-key column to be included and mapped: {table.source_schema}.{table.source_table}.",
-                )
     run = MigrationRun(
         project_id=project_id, owner_id=user.id, plan_id=plan.id,
         batch_size=payload.batch_size, write_strategy=payload.write_strategy,
         max_retries=payload.max_retries, total_tables=len(selected), status="queued",
+        pipeline_version=payload.pipeline_version, stage="queued",
     )
     db.add(run)
     db.flush()
-    db.add(MigrationRunEvent(run_id=run.id, event_type="run_queued", details={"strategy": run.write_strategy, "batch_size": run.batch_size}))
+    db.add(MigrationRunEvent(
+        run_id=run.id, event_type="run_queued",
+        details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected)},
+    ))
     for table in selected:
         db.add(MigrationRunTable(
             run_id=run.id, plan_table_id=table.id,
@@ -330,6 +319,7 @@ def cancel_run(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db:
         run.finished_at = datetime.now(UTC)
     elif run.status == "running":
         run.status = "cancel_requested"
+        run.cancel_requested_at = datetime.now(UTC)
     db.commit()
     db.refresh(run)
     return run
