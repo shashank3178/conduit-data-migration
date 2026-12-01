@@ -6,9 +6,9 @@ to engine-specific implementation modules.
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from typing import Protocol
-import uuid
 
 
 @dataclass(frozen=True)
