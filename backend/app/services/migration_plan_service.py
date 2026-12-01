@@ -389,85 +389,42 @@ def validate_plan(
     plan: MigrationPlan,
     destination_schema_names: set[str] | None = None,
 ):
+    """Validate a PostgreSQL-native archive plan.
+
+    pg_dump/pg_restore preserves source identifiers and table definitions. It
+    does not apply per-column mappings or rename tables, so those legacy
+    application-copy checks are intentionally not part of this execution mode.
+    """
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
     errors: list[str] = []
     warnings: list[str] = []
-    mapped_count = 0
     if not selected:
         errors.append("Select at least one source table.")
 
-    if destination_schema_names is None:
-        destination_schema_names = {
-            name
-            for (name,) in db.query(DiscoveredSchema.name)
-            .filter(DiscoveredSchema.snapshot_id == plan.destination_snapshot_id)
-            .all()
-        }
     targets: set[tuple[str, str]] = set()
     for table in selected:
-        if (
-            not plan.create_schemas
-            and not table.destination_exists
-            and table.destination_schema not in destination_schema_names
-        ):
+        source_name = (table.source_schema, table.source_table)
+        target_name = (table.destination_schema, table.destination_table)
+        if target_name != source_name:
             errors.append(
-                f"Destination schema '{table.destination_schema}' does not exist. Enable schema creation or choose an existing schema."
+                f"{table.source_schema}.{table.source_table} must retain its schema and table name for native pg_dump/pg_restore."
             )
-        target_key = (table.destination_schema, table.destination_table)
-        if target_key in targets:
+        if target_name in targets:
             errors.append(
                 f"More than one source table targets {table.destination_schema}.{table.destination_table}."
             )
-        targets.add(target_key)
-
-        mappings = db.query(MigrationColumnMapping).filter_by(plan_table_id=table.id).all()
-        invalid_included = [
-            item for item in mappings if item.included and not item.destination_column
-        ]
-        if invalid_included:
-            errors.append(
-                f"{table.source_schema}.{table.source_table} has included columns without destination names."
-            )
-        included = [item for item in mappings if item.included and item.destination_column]
-        mapped_count += len(included)
-        if not included:
-            errors.append(f"{table.source_schema}.{table.source_table} has no included column mappings.")
-            continue
-        names = [item.destination_column for item in included]
-        if len(names) != len(set(names)):
-            errors.append(
-                f"{table.source_schema}.{table.source_table} maps multiple columns to the same destination column."
-            )
+        targets.add(target_name)
         if table.destination_exists:
-            target_columns = _columns_by_name(table.destination_columns or [])
-            mapped_target_names = {item.destination_column for item in included}
-            for item in included:
-                if item.destination_column not in target_columns:
-                    errors.append(
-                        f"Destination column {table.destination_schema}.{table.destination_table}.{item.destination_column} does not exist."
-                    )
-                elif not item.compatible:
-                    warnings.append(
-                        f"Type conversion may be required for {table.source_schema}.{table.source_table}.{item.source_column}."
-                    )
-            for target_name, target_column in target_columns.items():
-                generated = target_column.get("identity") or target_column.get("computed")
-                required = not target_column.get("nullable", True) and target_column.get("default") is None
-                if required and not generated and target_name not in mapped_target_names:
-                    errors.append(
-                        f"Required destination column {table.destination_schema}.{table.destination_table}.{target_name} is not mapped and has no default."
-                    )
-        else:
-            for item in included:
-                if not normalize_pg_type(item.destination_type or item.source_type):
-                    errors.append(
-                        f"Unsupported destination type for {table.source_schema}.{table.source_table}.{item.source_column}."
-                    )
+            errors.append(
+                f"Destination object {table.destination_schema}.{table.destination_table} already exists. "
+                "Native restore requires an empty destination database and never overwrites existing objects."
+            )
         if table.source_table_type != "table":
             errors.append(f"{table.source_schema}.{table.source_table} is not a regular table.")
         if table.estimated_rows is not None:
             warnings.append(
-                f"{table.source_schema}.{table.source_table} has an estimated {table.estimated_rows} rows; the estimate is not an exact count."
+                f"{table.source_schema}.{table.source_table} has an estimated {table.estimated_rows} rows; "
+                "the estimate is discovery metadata, not an exact transfer count."
             )
 
     return {
@@ -475,9 +432,8 @@ def validate_plan(
         "errors": errors,
         "warnings": sorted(set(warnings)),
         "selected_table_count": len(selected),
-        "mapped_column_count": mapped_count,
+        "mapped_column_count": 0,
     }
-
 
 def validate_and_update_plan(db: Session, plan: MigrationPlan):
     result = validate_plan(db, plan)
