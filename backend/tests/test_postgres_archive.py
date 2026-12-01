@@ -1,3 +1,5 @@
+import pytest
+
 from app.services.postgres_archive import (
     DumpOptions,
     PostgreSQLTarget,
@@ -5,8 +7,6 @@ from app.services.postgres_archive import (
     build_pg_dump_args,
     build_pg_restore_args,
 )
-
-import pytest
 
 
 TARGET = PostgreSQLTarget(
