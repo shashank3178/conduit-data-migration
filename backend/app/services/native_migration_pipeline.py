@@ -9,6 +9,7 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import shutil
 import threading
 import time
@@ -414,7 +415,61 @@ def _verify_artifact(path: Path, artifact: MigrationArtifact, cancel_check=None)
         raise RuntimeError("Migration archive integrity check failed; artifact size or SHA-256 checksum differs from its manifest.")
 
 
-def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
+
+
+def _build_restore_toc_list(
+    archive_path: Path,
+    destination_record: DatabaseConnection,
+    destination_credentials: PostgreSQLCredentials,
+    run_id: uuid.UUID,
+) -> Path:
+    """Exclude CREATE SCHEMA/EXTENSION entries already present at the target.
+
+    This lets pg_restore reuse common provider-created schemas (notably public)
+    and already-installed compatible extensions without touching their contents.
+    Other object-name collisions remain errors under the default fail policy.
+    """
+    listing = _run_tool(
+        "pg_restore", ["--list", str(archive_path)], destination_credentials, run_id
+    ).stdout
+    with psycopg.connect(
+        host=destination_record.host, port=destination_record.port,
+        dbname=destination_record.database, user=destination_record.username,
+        password=decrypt_password(destination_record.password_encrypted),
+        sslmode=destination_record.sslmode, connect_timeout=10,
+        application_name="Conduit restore conflict inspection",
+    ) as destination:
+        schemas = {
+            row[0] for row in destination.execute(
+                "SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'"
+            ).fetchall()
+        }
+        extensions = {
+            row[0] for row in destination.execute("SELECT extname FROM pg_extension").fetchall()
+        }
+    filtered = []
+    for line in listing.splitlines():
+        try:
+            fields = shlex.split(line)
+        except ValueError:
+            filtered.append(line)
+            continue
+        object_type_index = next(
+            (index for index, value in enumerate(fields) if value in {"SCHEMA", "EXTENSION"}),
+            None,
+        )
+        if object_type_index is not None and object_type_index + 2 < len(fields):
+            object_type = fields[object_type_index]
+            object_name = fields[object_type_index + 2]
+            if (object_type == "SCHEMA" and object_name in schemas) or (
+                object_type == "EXTENSION" and object_name in extensions
+            ):
+                continue
+        filtered.append(line)
+    toc_path = archive_path.parent / f"restore-{run_id}-toc.list"
+    toc_path.write_text("\\n".join(filtered) + "\\n", encoding="utf-8")
+    return toc_path
+\n\ndef _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
     candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
         MigrationPlanTable.source_schema, MigrationPlanTable.source_table
     ).all()
@@ -658,19 +713,23 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 MigrationRunStage.stage == "restore",
                 MigrationRunStage.status.in_(("interrupted", "failed", "cancelled")),
             ).count()
+        toc_path = _build_restore_toc_list(
+            archive_path, destination_record, destination_credentials, run_id
+        )
         restore_options = RestoreOptions(
             archive_directory=archive_path,
             jobs=restore_jobs,
             no_owner=True,
             no_acl=True,
-            # A retry can encounter objects partially created by the previous
-            # failed restore attempt. The archive is immutable and the target
-            # was required to be empty at preflight.
             replace_objects=os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower() == "replace",
+            toc_list=toc_path,
         )
         started = time.monotonic()
-        _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
-                  destination_credentials, run_id)
+        try:
+            _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
+                      destination_credentials, run_id)
+        finally:
+            toc_path.unlink(missing_ok=True)
         restore_duration_ms = max(1, round((time.monotonic() - started) * 1000))
         _assert_not_cancelled(run_id)
         with psycopg.connect(
