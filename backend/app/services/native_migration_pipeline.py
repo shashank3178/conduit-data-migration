@@ -572,6 +572,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             dump_options = DumpOptions(
                 archive_directory=archive_path,
                 jobs=dump_jobs,
+                compression=int(os.getenv("CONDUIT_PG_DUMP_COMPRESSION", "0")),
             )
             _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
             dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
