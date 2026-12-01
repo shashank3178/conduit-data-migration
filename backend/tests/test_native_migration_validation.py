@@ -5,7 +5,7 @@ os.environ.setdefault("AUTH0_DOMAIN", "example.auth0.com")
 os.environ.setdefault("AUTH0_AUDIENCE", "https://api.example.local")
 os.environ.setdefault("AUTH0_ISSUER", "https://example.auth0.com/")
 
-from app.services.native_migration_validation import (  # noqa: E402
+from app.services.native_migration_validation import (
     _compare_objects,
     _fingerprint_table,
 )
