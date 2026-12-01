@@ -619,7 +619,7 @@ def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
             tuple(row) for row in connection.execute("""
                 SELECT n.nspname, c.relname, a.attname, a.attnum,
                        format_type(a.atttypid, a.atttypmod),
-                       a.attnotnull, a.attgenerated, a.attidentity
+                       a.attnotnull
                 FROM pg_attribute a
                 JOIN pg_class c ON c.oid = a.attrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -642,7 +642,7 @@ def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
         routines = {
             tuple(row) for row in connection.execute("""
                 SELECT n.nspname, p.proname,
-                       pg_get_function_identity_arguments(p.oid), p.prokind
+                       pg_get_function_identity_arguments(p.oid)
                 FROM pg_proc p
                 JOIN pg_namespace n ON n.oid = p.pronamespace
                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
