@@ -1,5 +1,4 @@
 import os
-from contextlib import contextmanager
 
 os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/metadata")
 os.environ.setdefault("AUTH0_DOMAIN", "example.auth0.com")
