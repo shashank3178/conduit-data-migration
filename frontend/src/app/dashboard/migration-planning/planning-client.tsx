@@ -294,8 +294,9 @@ export default function MigrationPlanningClient({
             <section className="rounded-xl border bg-white p-6 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold">3. Column mapping reference</h2>
-                  <p className="mt-1 text-sm text-slate-500">{activeTable.source_schema}.{activeTable.source_table} → {activeTable.destination_schema}.{activeTable.destination_table}</p>
+                  <h2 className="text-lg font-semibold">3. Column mapping reference (not applied)</h2>
+                  <p className="mt-1 text-sm text-slate-500">The native PostgreSQL archive preserves the source schema and column definitions. These legacy mappings are retained for future heterogeneous migration support and do not alter this run.</p>
+                  <p className="mt-1 text-xs text-slate-500">{activeTable.source_schema}.{activeTable.source_table} → {activeTable.destination_schema}.{activeTable.destination_table}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button disabled={busy} onClick={suggestMappings} className="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50">Regenerate suggestions</button>
@@ -327,8 +328,6 @@ export default function MigrationPlanningClient({
             <h2 className="text-lg font-semibold">4. Validate native migration plan</h2>
             <div className="mt-4 flex flex-wrap gap-3">
               <button disabled={busy} onClick={validate} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50">Validate plan</button>
-              
-              
               <button disabled={busy || !destinationId} onClick={rediscoverDestinationSchema} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">Rediscover destination</button>
             </div>
             {validation && (
