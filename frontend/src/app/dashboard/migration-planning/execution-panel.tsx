@@ -234,7 +234,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
     </div>
 
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-    {!["ready", "schema_prepared"].includes(planStatus) &&
+    {planStatus !== "ready" &&
       <p className="text-sm text-amber-700">Validate the selected tables and keep the destination database empty before queueing.</p>}
 
     {selected && <div className="space-y-4 rounded-xl border p-4">
