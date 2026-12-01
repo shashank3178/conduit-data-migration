@@ -270,11 +270,14 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         target_is_superuser = bool(destination.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
         ).fetchone()[0])
+        extension_versions_query = (
+            "SELECT name, version, trusted FROM pg_available_extension_versions"
+            if destination_info[0] >= 130000
+            else "SELECT name, version, false AS trusted FROM pg_available_extension_versions"
+        )
         available_extensions = {
             (name, version): bool(trusted)
-            for name, version, trusted in destination.execute(
-                "SELECT name, version, trusted FROM pg_available_extension_versions"
-            ).fetchall()
+            for name, version, trusted in destination.execute(extension_versions_query).fetchall()
         }
         destination_capacity = destination.execute("""
             SELECT current_setting('max_connections')::int,
