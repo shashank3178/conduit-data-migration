@@ -31,6 +31,7 @@ class RestoreOptions:
     no_acl: bool = True
     replace_objects: bool = False
     conflict_policy: str = "fail"
+    toc_list: Path | None = None
 
 
 def _connection_args(target: PostgreSQLTarget) -> list[str]:
@@ -89,5 +90,9 @@ def build_pg_restore_args(target: PostgreSQLTarget, options: RestoreOptions) -> 
         raise ValueError("Restore conflict policy must be 'fail' or 'replace'; dependency-safe skip is not implemented.")
     if policy == "replace" or options.replace_objects:
         args.extend(["--clean", "--if-exists"])
+    if options.toc_list is not None:
+        if not Path(options.toc_list).is_file():
+            raise ValueError("The filtered PostgreSQL archive TOC list does not exist.")
+        args.extend(["--use-list", str(options.toc_list)])
     args.append(str(archive))
     return args
