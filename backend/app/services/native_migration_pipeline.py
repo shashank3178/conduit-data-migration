@@ -587,7 +587,15 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
 
         _assert_not_cancelled(run_id)
         if reuse_completed_artifact:
+            stage_record = _start_stage(run_id, "artifact")
             _verify_artifact(archive_path, artifact)
+            _finish_stage(run_id, stage_record, metrics={
+                "archive_bytes": artifact.bytes,
+                "checksum_sha256": artifact.checksum_sha256,
+                "file_count": (artifact.manifest or {}).get("file_count", 0),
+                "verified_on_resume": True,
+            })
+            stage_record = None
         with SessionLocal() as db:
             restore_attempts = db.query(MigrationRunStage).filter(
                 MigrationRunStage.run_id == run_id,
