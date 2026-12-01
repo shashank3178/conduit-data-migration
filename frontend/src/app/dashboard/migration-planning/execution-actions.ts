@@ -14,12 +14,13 @@ async function token() {
 export async function startMigrationRun(
   projectId: string,
   planId: string,
-  options: { conflict_policy: "fail" | "replace"; ownership_mode: "current_user" | "preserve"; privilege_mode: "omit" | "preserve" } = {
-    conflict_policy: "fail", ownership_mode: "current_user", privilege_mode: "omit",
+  options: { pipeline_version: "pg_dump_restore_v1" | "pgcopydb_stream_v1"; conflict_policy: "fail" | "replace"; ownership_mode: "current_user" | "preserve"; privilege_mode: "omit" | "preserve"; table_jobs: number; index_jobs: number; split_tables_larger_than_bytes: number } = {
+    pipeline_version: "pg_dump_restore_v1", conflict_policy: "fail", ownership_mode: "current_user", privilege_mode: "omit",
+    table_jobs: 0, index_jobs: 0, split_tables_larger_than_bytes: 10737418240,
   },
 ) {
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs`, await token(), {
-    method: "POST", body: JSON.stringify({ pipeline_version: "pg_dump_restore_v1", ...options }),
+    method: "POST", body: JSON.stringify(options),
   });
 }
 export async function listMigrationRuns(projectId: string, planId: string) {
