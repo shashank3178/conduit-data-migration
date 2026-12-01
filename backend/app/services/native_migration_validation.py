@@ -142,10 +142,10 @@ def _object_snapshot(conn) -> dict[str, dict]:
         """,
         "routine": """
             SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),
-                   pg_get_functiondef(p.oid),p.prokind
+                   pg_get_functiondef(p.oid)
             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-              AND p.prokind <> 'a'
+              AND NOT EXISTS (SELECT 1 FROM pg_aggregate ag WHERE ag.aggfnoid=p.oid)
               AND NOT EXISTS (SELECT 1 FROM pg_depend d
                 WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
             ORDER BY 1,2,3
@@ -207,6 +207,9 @@ def _object_snapshot(conn) -> dict[str, dict]:
             ORDER BY 1,2
         """,
     }
+    server_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
+    if server_version < 120000:
+        queries["column"] = queries["column"].replace("a.attgenerated", "''::char")
     result = {}
     identity_columns = {
         "schema": (0,), "relation": (0, 1, 2), "column": (0, 1, 2),
