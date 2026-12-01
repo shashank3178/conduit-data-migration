@@ -312,7 +312,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         stage_id = stage.id
 
     try:
-        executable, version = resolve_pgcopydb()
+        active_stage_id = stage_id\n        executable, version = resolve_pgcopydb()
         source_version = target_version = None
         with psycopg.connect(
             host=source.host, port=source.port, dbname=source.database,
