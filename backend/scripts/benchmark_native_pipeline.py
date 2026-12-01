@@ -34,8 +34,8 @@ os.environ.setdefault("AUTH0_ISSUER", "https://example.auth0.com/")
 if not os.environ.get("CONNECTION_ENCRYPTION_KEY"):
     os.environ["CONNECTION_ENCRYPTION_KEY"] = Fernet.generate_key().decode("ascii")
 
-from app.services.native_migration_pipeline import _archive_manifest, _client_major, _preflight
 from app.services.connection_service import encrypt_password
+from app.services.native_migration_pipeline import _archive_manifest, _client_major, _preflight
 from app.services.native_migration_validation import validate_databases
 from app.services.postgres_archive import (
     DumpOptions,
