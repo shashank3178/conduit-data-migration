@@ -222,7 +222,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     table_jobs = max(1, min(table_requested, max(1, total_budget // 2)))
     index_jobs = max(1, min(index_requested, max(1, total_budget - table_jobs)))
     args = [
-        "clone", "--dir", str(workdir),
+        "--verbose", "clone", "--dir", str(workdir),
         "--table-jobs", str(table_jobs), "--index-jobs", str(index_jobs),
         "--restore-jobs", str(max(1, min(index_jobs, total_budget))),
         "--fail-fast",
@@ -348,7 +348,8 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         stage_id = stage.id
 
     try:
-        active_stage_id = stage_id\n        executable, version = resolve_pgcopydb()
+        active_stage_id = stage_id
+        executable, version = resolve_pgcopydb()
         source_version = target_version = None
         with psycopg.connect(
             host=source.host, port=source.port, dbname=source.database,
@@ -389,6 +390,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             ))
             next_stage = _stage(db, run, "pgcopydb_clone")
             clone_stage_id = next_stage.id
+            active_stage_id = clone_stage_id
             db.commit()
 
         # Only a pgcopydb-owned SQLite catalog is evidence that a prior clone
@@ -420,7 +422,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
     except Exception as exc:
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
-            stage = db.get(MigrationRunStage, stage_id)
+            stage = db.get(MigrationRunStage, active_stage_id)
             now = datetime.now(UTC)
             if stage and stage.status == "running":
                 stage.status = "cancelled" if _cancel_requested(run_id) else "failed"
