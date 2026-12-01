@@ -70,8 +70,8 @@ def temporary_pgpass(credentials: PostgreSQLCredentials) -> Iterator[str]:
     try:
         if os.name != "nt":
             os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:
-            handle.write(line + "\\n")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
         yield path
     finally:
         try:
