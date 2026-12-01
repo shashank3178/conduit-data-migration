@@ -49,6 +49,7 @@ def test_restore_builder_does_not_enable_destructive_flags_by_default(tmp_path):
 
     assert "--jobs=4" in args
     assert "--exit-on-error" in args
+    assert "--no-tablespaces" in args
     assert "--no-owner" in args
     assert "--no-acl" in args
     assert "--clean" not in args
