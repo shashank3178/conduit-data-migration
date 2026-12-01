@@ -222,7 +222,7 @@ export default function MigrationPlanningClient({
           </label>
           <label className="text-sm font-medium text-slate-700">
             Existing migration plan
-            <select value={planId} onChange={(event) => { const nextId = event.target.value; if (nextId) openPlan(nextId); else { setPlanId(""); setTables([]); setActiveTableId(""); setValidation(null); setDdl(null); } }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
+            <select value={planId} onChange={(event) => { const nextId = event.target.value; if (nextId) openPlan(nextId); else { setPlanId(""); setTables([]); setActiveTableId(""); setValidation(null); } }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
               <option value="">Create a new plan…</option>
               {plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {plan.status}</option>)}
             </select>
