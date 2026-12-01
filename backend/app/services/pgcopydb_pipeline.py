@@ -167,6 +167,72 @@ def _extension_report(source: DatabaseConnection, target: DatabaseConnection) ->
     return report
 
 
+def _role_compatibility_report(source: DatabaseConnection, target: DatabaseConnection,
+                                 ownership_mode: str, privilege_mode: str) -> list[dict]:
+    if ownership_mode != "preserve" and privilege_mode != "preserve":
+        return []
+    with psycopg.connect(
+        host=source.host, port=source.port, dbname=source.database,
+        user=source.username, password=decrypt_password(source.password_encrypted),
+        sslmode=source.sslmode, connect_timeout=10,
+        application_name="Conduit pgcopydb role preflight",
+    ) as conn:
+        dependencies = conn.execute("""
+            SELECT DISTINCT r.rolname, d.deptype
+            FROM pg_shdepend d
+            JOIN pg_roles r ON r.oid = d.refobjid
+            WHERE d.refclassid = 'pg_authid'::regclass
+              AND d.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND d.deptype IN ('o', 'a')
+              AND r.rolname NOT LIKE 'pg_%'
+        """).fetchall()
+    with psycopg.connect(
+        host=target.host, port=target.port, dbname=target.database,
+        user=target.username, password=decrypt_password(target.password_encrypted),
+        sslmode=target.sslmode, connect_timeout=10,
+        application_name="Conduit pgcopydb role preflight",
+    ) as conn:
+        target_roles = {
+            name: {"superuser": bool(superuser), "member": bool(member)}
+            for name, superuser, member in conn.execute("""
+                SELECT rolname, rolsuper, pg_has_role(current_user, oid, 'MEMBER')
+                FROM pg_roles
+            """).fetchall()
+        }
+    required = {
+        name for name, dependency in dependencies
+        if (dependency == "o" and ownership_mode == "preserve")
+        or (dependency == "a" and privilege_mode == "preserve")
+    }
+    missing = sorted(required - target_roles.keys())
+    if missing:
+        raise RuntimeError(
+            "Ownership/ACL preservation requires these source roles on the destination: "
+            + ", ".join(missing) + ". Provision the roles before migration."
+        )
+    owner_roles = sorted({
+        name for name, dependency in dependencies
+        if dependency == "o" and ownership_mode == "preserve"
+    })
+    not_members = [
+        name for name in owner_roles
+        if not target_roles[name]["superuser"] and not target_roles[name]["member"]
+    ]
+    current_user_superuser = any(
+        item["superuser"] and item["member"] for item in target_roles.values()
+    )
+    if not_members and not current_user_superuser:
+        raise RuntimeError(
+            "The destination account is not a member of source owner roles: "
+            + ", ".join(not_members) + ". Grant role membership or use current_user ownership."
+        )
+    return [
+        {"role": name, "dependency": dependency, "destination_exists": name in target_roles}
+        for name, dependency in sorted(dependencies)
+        if name in required
+    ]
+
+
 def _stage(db: Session, run: MigrationRun, name: str):
     from datetime import UTC, datetime
     from app.models.migration_pipeline import MigrationRunStage
@@ -255,7 +321,9 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     if options.get("privilege_mode", "omit") != "preserve":
         args.append("--no-acl")
     requirements = os.getenv("CONDUIT_PGCOPYDB_REQUIREMENTS_FILE")
-    if requirements and Path(requirements).is_file():
+    if requirements:
+        if not Path(requirements).is_file():
+            raise RuntimeError("CONDUIT_PGCOPYDB_REQUIREMENTS_FILE does not point to a readable file.")
         args += ["--requirements", requirements]
     if resume:
         # pgcopydb requires --not-consistent when resuming with a fresh source snapshot.
@@ -424,12 +492,12 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         _check_pgcopydb_server_compatibility(version, source_major, target_major)
         compatibility = "same-major" if source_major == target_major else "forward-cross-major"
         extensions = _extension_report(source, target)
-        src_capacity = _capacity(source)
+        roles = _role_compatibility_report(\n            source, target, options.get("ownership_mode", "current_user"),\n            options.get("privilege_mode", "omit"),\n        )\n        src_capacity = _capacity(source)
         dst_capacity = _capacity(target)
         preflight = {
             "pgcopydb_version": version, "source_server_version_num": source_version,
             "destination_server_version_num": target_version, "compatibility": compatibility,
-            "extensions": extensions,
+            "extensions": extensions, "roles": roles,
             "source_connection_headroom": max(0, src_capacity[0] - src_capacity[1] - src_capacity[2]),
             "destination_connection_headroom": max(0, dst_capacity[0] - dst_capacity[1] - dst_capacity[2]),
         }
