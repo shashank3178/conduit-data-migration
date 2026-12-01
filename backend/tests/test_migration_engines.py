@@ -34,3 +34,16 @@ def test_native_archive_rejects_unsupported_conflict_policy():
 def test_unknown_engine_is_not_silently_selected():
     with pytest.raises(ValueError, match="Unknown or unavailable"):
         select_engine("not-installed")
+
+
+def test_native_run_schema_accepts_explicit_restore_policies():
+    from app.schemas.migration_run import MigrationRunCreate
+
+    request = MigrationRunCreate(
+        conflict_policy="replace",
+        ownership_mode="preserve",
+        privilege_mode="preserve",
+    )
+    assert request.conflict_policy == "replace"
+    assert request.ownership_mode == "preserve"
+    assert request.privilege_mode == "preserve"
