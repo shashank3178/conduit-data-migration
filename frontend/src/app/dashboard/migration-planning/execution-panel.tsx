@@ -317,9 +317,8 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       </div>
 
       {preflightMetrics && <div className="rounded-lg border p-3 text-xs text-slate-600">
-        <p className="font-semibold text-slate-800">Selected PostgreSQL client toolchain</p>
-        <p className="mt-1">pg_dump {preflightMetrics.pg_dump_version ?? "—"} · pg_restore {preflightMetrics.pg_restore_version ?? "—"}</p>
-        <p>Effective parallel jobs: dump {preflightMetrics.effective_dump_jobs ?? "—"} · restore {preflightMetrics.effective_restore_jobs ?? "—"}</p>
+        <p className="font-semibold text-slate-800">{selected.pipeline_version === "pgcopydb_stream_v1" ? "pgcopydb runtime compatibility" : "Selected PostgreSQL client toolchain"}</p>
+        {selected.pipeline_version === "pgcopydb_stream_v1" ? <p className="mt-1">{preflightMetrics.pgcopydb_version ?? "—"} · {preflightMetrics.compatibility ?? "version check pending"}</p> : <><p className="mt-1">pg_dump {preflightMetrics.pg_dump_version ?? "—"} · pg_restore {preflightMetrics.pg_restore_version ?? "—"}</p><p>Effective parallel jobs: dump {preflightMetrics.effective_dump_jobs ?? "—"} · restore {preflightMetrics.effective_restore_jobs ?? "—"}</p></>}
         {(preflightMetrics.extensions ?? []).filter((extension: any) => extension.status === "version-mismatch").map((extension: any) => <p key={extension.name} className="mt-1 text-amber-700">Extension {extension.name}: source {extension.source_version}, destination {extension.destination_version}; verify provider compatibility.</p>)}
         {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
           <p key={index} className="mt-1 text-amber-700">{warning}</p>)}
