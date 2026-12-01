@@ -416,7 +416,7 @@ def execute_native_validation(run_id: uuid.UUID, worker_id: str | None = None) -
     stage = None
     with SessionLocal() as db:
         run = db.get(MigrationRun, run_id)
-        if run is None or run.pipeline_version != "pg_dump_restore_v1":
+        if run is None or run.pipeline_version not in {"pg_dump_restore_v1", "pgcopydb_stream_v1"}:
             return
         if run.status != "completed" or run.validation_status in {"passed", "failed"}:
             return
@@ -520,7 +520,7 @@ def process_pending_validations(limit: int = 4, worker_id: str | None = None) ->
     """Recover completed restores whose validation was not yet started/finished."""
     with SessionLocal() as db:
         pending = db.query(MigrationRun.id).filter(
-            MigrationRun.pipeline_version == "pg_dump_restore_v1",
+            MigrationRun.pipeline_version.in_(("pg_dump_restore_v1", "pgcopydb_stream_v1")),
             MigrationRun.status == "completed",
             MigrationRun.validation_status.in_(("pending", "running", "error")),
         ).order_by(MigrationRun.finished_at).limit(limit).all()
