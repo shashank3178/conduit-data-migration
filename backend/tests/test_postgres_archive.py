@@ -73,3 +73,18 @@ def test_archive_paths_and_schema_values_are_validated(tmp_path):
 
     with pytest.raises(ValueError, match="Schema names"):
         build_pg_dump_args(TARGET, DumpOptions(tmp_path / "dump", schemas=("",)))
+
+
+def test_restore_builder_rejects_unsupported_skip_policy(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    with pytest.raises(ValueError, match="skip is not implemented"):
+        build_pg_restore_args(TARGET, RestoreOptions(archive, conflict_policy="skip"))
+
+
+def test_restore_builder_enables_clean_only_for_explicit_replace_policy(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    args = build_pg_restore_args(TARGET, RestoreOptions(archive, conflict_policy="replace"))
+    assert "--clean" in args
+    assert "--if-exists" in args
