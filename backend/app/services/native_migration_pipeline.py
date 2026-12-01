@@ -176,12 +176,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('server_encoding'),
                    current_setting('lc_collate'),
                    pg_database_size(current_database()),
-                   count(*)::bigint
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg_toast%'
+                   (SELECT count(*)::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%')
         """).fetchone()
 
     if source_info[0] // 10000 != destination_info[0] // 10000:
