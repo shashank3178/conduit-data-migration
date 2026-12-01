@@ -167,7 +167,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    pg_database_size(current_database())
         """).fetchone()
         selected_size_query = sql.SQL(
-            "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) "
+            "SELECT COALESCE(SUM(pg_total_relation_size(c.oid::regclass)), 0) "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE (n.nspname, c.relname) IN ({})"
         ).format(sql.SQL(", ").join(sql.SQL("(%s, %s)") for _ in selected_tables))
@@ -207,7 +207,8 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "destination_encoding": destination_info[1],
         "source_collation": source_info[2],
         "destination_collation": destination_info[2],
-        "source_size_bytes": selected_source_size,\n        "source_database_size_bytes": int(source_info[3]),
+        "source_size_bytes": selected_source_size,
+        "source_database_size_bytes": int(source_info[3]),
         "destination_initial_size_bytes": int(destination_info[3]),
         "destination_user_objects": int(destination_info[4]),
     }
