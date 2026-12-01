@@ -13,7 +13,8 @@ from app.db.session import SessionLocal
 from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
 from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
-from app.services.native_migration_pipeline import PIPELINE_VERSION, execute_native_run
+from app.services.migration_engines import execute_migration_run, is_supported_engine
+from app.services.native_migration_pipeline import PIPELINE_VERSION
 from app.services.native_migration_validation import (
     execute_native_validation,
     process_pending_validations,
@@ -53,8 +54,8 @@ def _execute_claimed(run_id, worker_id):
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             pipeline_version = run.pipeline_version if run else None
-        if pipeline_version == PIPELINE_VERSION:
-            execute_native_run(run_id, worker_id=worker_id)
+        if is_supported_engine(pipeline_version):
+            execute_migration_run(pipeline_version, run_id, worker_id=worker_id)
             # Validation is an independent post-restore stage. It does not
             # change the restore outcome, but it must finish before reporting
             # the run as fully validated.
