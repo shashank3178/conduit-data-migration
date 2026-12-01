@@ -268,7 +268,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
           className="rounded-lg border border-red-300 px-4 py-2.5 text-sm text-red-700">Cancel</button>}
       {selected && ["failed", "cancelled"].includes(selected.status) &&
         <button disabled={busy} onClick={resume} className="rounded-lg border px-4 py-2.5 text-sm">
-          Resume from saved artifact
+          {selected.pipeline_version === "pgcopydb_stream_v1" ? "Resume from saved work directory" : "Resume from saved artifact"}
         </button>}
       {selected && <button onClick={() => exportReport("json")} className="rounded-lg border px-4 py-2.5 text-sm">Export JSON</button>}
       {selected && <button onClick={() => exportReport("csv")} className="rounded-lg border px-4 py-2.5 text-sm">Export CSV</button>}
