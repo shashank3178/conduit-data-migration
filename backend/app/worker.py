@@ -9,6 +9,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
 from app.db.session import SessionLocal
+from app.db.migrations import ensure_database_schema
 from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
 from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
@@ -69,6 +70,7 @@ def _execute_claimed(run_id, worker_id):
 
 
 def main():
+    ensure_database_schema()
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
     worker_id = os.getenv("CONDUIT_WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
