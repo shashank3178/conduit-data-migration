@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
@@ -144,7 +145,7 @@ def _stage_fail(db: Session, run_id: uuid.UUID, stage_record: MigrationRunStage 
         db.commit()
 
 
-def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection) -> dict:
+def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection, selected_tables: list[MigrationPlanTable]) -> dict:
     if source_record.id == destination_record.id:
         raise ValueError("Source and destination connections must be different.")
     if (
@@ -165,6 +166,15 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('lc_collate'),
                    pg_database_size(current_database())
         """).fetchone()
+        selected_size_query = sql.SQL(
+            "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE (n.nspname, c.relname) IN ({})"
+        ).format(sql.SQL(", ").join(sql.SQL("(%s, %s)") for _ in selected_tables))
+        selected_size_params = [
+            value for table in selected_tables for value in (table.source_schema, table.source_table)
+        ]
+        selected_source_size = int(source.execute(selected_size_query, selected_size_params).fetchone()[0])
 
     with psycopg.connect(
         host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
@@ -197,7 +207,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "destination_encoding": destination_info[1],
         "source_collation": source_info[2],
         "destination_collation": destination_info[2],
-        "source_size_bytes": int(source_info[3]),
+        "source_size_bytes": selected_source_size,\n        "source_database_size_bytes": int(source_info[3]),
         "destination_initial_size_bytes": int(destination_info[3]),
         "destination_user_objects": int(destination_info[4]),
     }
@@ -222,6 +232,14 @@ def _archive_manifest(path: Path) -> tuple[int, str, dict]:
         raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
     manifest = {"format": "directory", "files": entries, "file_count": len(entries), "bytes": total}
     return total, digest.hexdigest(), manifest
+
+
+def _verify_artifact(path: Path, artifact: MigrationArtifact) -> None:
+    if not path.is_dir():
+        raise RuntimeError("Completed migration archive is missing from its configured artifact storage.")
+    actual_bytes, actual_checksum, _manifest = _archive_manifest(path)
+    if actual_bytes != artifact.bytes or actual_checksum != artifact.checksum_sha256:
+        raise RuntimeError("Migration archive integrity check failed; artifact size or SHA-256 checksum differs from its manifest.")
 
 
 def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
@@ -282,7 +300,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
             stage_record = _stage_start(db, run, "preflight")
-            preflight = _preflight(source_record, destination_record)
+            preflight = _preflight(source_record, destination_record, selected_tables)
             _stage_finish(db, run, stage_record, metrics=preflight)
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
@@ -352,6 +370,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 db.commit()
 
         _assert_not_cancelled(run_id)
+        _verify_artifact(archive_path, artifact)
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
         stage_record = _stage_start(db, run, "restore")
