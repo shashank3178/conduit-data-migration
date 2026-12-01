@@ -259,8 +259,8 @@ export default function MigrationPlanningClient({
           <section className="rounded-xl border bg-white p-6 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold">2. Select source tables</h2>
-                <p className="mt-1 text-sm text-slate-500">{selectedCount} selected · {tables.length} discovered candidates</p>
+                <h2 className="text-lg font-semibold">2. Confirm database coverage</h2>
+                <p className="mt-1 text-sm text-slate-500">{selectedCount} selected · {tables.length} discovered candidates. The native pipeline dumps the complete database; select all regular tables as a coverage check.</p>
               </div>
               <button disabled={busy || !tables.length} onClick={() => setTables((current) => current.map((table) => table.source_table_type === "table" ? { ...table, selected: true } : table))} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Select all regular tables</button>
               <button disabled={busy || !tables.length} onClick={saveSelection} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Save selection</button>
