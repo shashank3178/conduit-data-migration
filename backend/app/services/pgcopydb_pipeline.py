@@ -257,55 +257,55 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     passfile = _private_pgpass(source, target)
     env["PGPASSFILE"] = passfile
     try:
-      with log_path.open("a", encoding="utf-8") as log:
-        process = subprocess.Popen(
-            [executable, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            env=env, shell=False, start_new_session=(os.name != "nt"),
-        )
-        def reader():
-            try:
-                assert process.stdout is not None
-                for raw in process.stdout:
-                    log.write(raw)
-                    log.flush()
-                    line_queue.put(raw.rstrip())
-            finally:
-                line_queue.put(None)
-        thread = threading.Thread(target=reader, name=f"pgcopydb-log-{run_id}", daemon=True)
-        thread.start()
-        last_persist = time.monotonic()
-        last_line = ""
-        last_count = None
-        while process.poll() is None:
-            if _cancel_requested(run_id):
-                if os.name == "nt":
-                    process.terminate()
-                else:
-                    os.killpg(process.pid, signal.SIGTERM)
+        with log_path.open("a", encoding="utf-8") as log:
+            process = subprocess.Popen(
+                [executable, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                env=env, shell=False, start_new_session=(os.name != "nt"),
+            )
+            def reader():
                 try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    if os.name != "nt":
-                        os.killpg(process.pid, signal.SIGKILL)
+                    assert process.stdout is not None
+                    for raw in process.stdout:
+                        log.write(raw)
+                        log.flush()
+                        line_queue.put(raw.rstrip())
+                finally:
+                    line_queue.put(None)
+            thread = threading.Thread(target=reader, name=f"pgcopydb-log-{run_id}", daemon=True)
+            thread.start()
+            last_persist = time.monotonic()
+            last_line = ""
+            last_count = None
+            while process.poll() is None:
+                if _cancel_requested(run_id):
+                    if os.name == "nt":
+                        process.terminate()
                     else:
-                        process.kill()
-                    process.wait(timeout=5)
-                raise RuntimeError("pgcopydb migration was cancelled.")
-            try:
-                line = line_queue.get(timeout=1)
-                if line:
-                    last_line = line
-                    match = _PROGRESS.search(line)
-                    if match:
-                        last_count = int(match.group(1).replace(",", ""))
-            except queue.Empty:
-                pass
-            if time.monotonic() - last_persist >= 5:
-                _persist_progress(run_id, stage_id, last_line, started, last_count)
-                last_persist = time.monotonic()
-        thread.join(timeout=5)
-        code = process.returncode
+                        os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        if os.name != "nt":
+                            os.killpg(process.pid, signal.SIGKILL)
+                        else:
+                            process.kill()
+                        process.wait(timeout=5)
+                    raise RuntimeError("pgcopydb migration was cancelled.")
+                try:
+                    line = line_queue.get(timeout=1)
+                    if line:
+                        last_line = line
+                        match = _PROGRESS.search(line)
+                        if match:
+                            last_count = int(match.group(1).replace(",", ""))
+                except queue.Empty:
+                    pass
+                if time.monotonic() - last_persist >= 5:
+                    _persist_progress(run_id, stage_id, last_line, started, last_count)
+                    last_persist = time.monotonic()
+            thread.join(timeout=5)
+            code = process.returncode
     finally:
         try:
             os.unlink(passfile)
