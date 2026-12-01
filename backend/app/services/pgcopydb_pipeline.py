@@ -341,6 +341,8 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             },
         ))
         db.commit()
+        db.expunge(source)
+        db.expunge(target)
         stage = _stage(db, run, "pgcopydb_clone")
         stage_id = stage.id
         db.commit()
