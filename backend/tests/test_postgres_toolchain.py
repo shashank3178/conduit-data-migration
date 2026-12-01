@@ -64,3 +64,23 @@ def test_toolchain_reports_missing_compatible_binary(monkeypatch):
 
     with pytest.raises(postgres_tools.PostgreSQLToolError, match="No compatible PostgreSQL client pair"):
         postgres_tools.resolve_postgres_toolchain(15, 16)
+
+
+def test_toolchain_honors_archive_dump_major_on_resume(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/15/pg_dump", "/pg/16/pg_dump"],
+        "pg_restore": ["/pg/15/pg_restore", "/pg/16/pg_restore"],
+    }
+    versions = {
+        "/pg/15/pg_dump": (15, 0, 0),
+        "/pg/16/pg_dump": (16, 0, 0),
+        "/pg/15/pg_restore": (15, 0, 0),
+        "/pg/16/pg_restore": (16, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    pair = postgres_tools.resolve_postgres_toolchain(14, 16, minimum_dump_major=16)
+
+    assert pair.dump_version[0] == 16
+    assert pair.restore_version[0] == 16
