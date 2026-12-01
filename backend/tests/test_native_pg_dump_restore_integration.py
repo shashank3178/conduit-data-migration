@@ -1,5 +1,5 @@
 import shutil
-from uuid import uuid4
+import uuid
 
 import psycopg
 import pytest
@@ -25,7 +25,7 @@ def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
     port = 5432
     username = "conduit"
     password = "conduit"
-    suffix = uuid4().hex[:10]
+    suffix = uuid.uuid4().hex[:10]
     source_db = f"conduit_source_{suffix}"
     target_db = f"conduit_target_{suffix}"
 
