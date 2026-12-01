@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import shlex
 import shutil
 import threading
@@ -734,11 +733,13 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
     return [table for table in candidates if table.selected and table.source_table_type == "table"]
 
 
-def _client_major(version_output: str) -> int:
-    match = re.search(r"\b(\d+)(?:\.\d+)?", version_output)
-    if not match:
-        raise ValueError(f"Could not parse PostgreSQL client version: {version_output[:120]}")
-    return int(match.group(1))
+def _server_major(version_num: int) -> int:
+    # PostgreSQL 9.x used 9.5/9.6 major releases; PostgreSQL 10+ uses one integer.
+    return version_num // 100 if version_num < 100000 else version_num // 10000
+
+
+def _version_release_major(version: tuple[int, int, int]) -> int:
+    return version[0] * 100 + version[1] if version[0] < 10 else version[0]
 
 
 def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID, *, executable: str | None = None):
@@ -846,8 +847,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             ownership_mode=ownership_mode,
             privilege_mode=privilege_mode,
         )
-        source_major = preflight["source_server_version_num"] // 10000
-        destination_major = preflight["destination_server_version_num"] // 10000
+        source_major = _server_major(preflight["source_server_version_num"])
+        destination_major = _server_major(preflight["destination_server_version_num"])
         archive_toolchain = (artifact.manifest or {}).get("toolchain", {}) if artifact else {}
         archive_dump_major = archive_toolchain.get("pg_dump_major")
         toolchain = resolve_postgres_toolchain(
@@ -942,9 +943,9 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             archive_bytes, checksum, manifest = _archive_manifest(archive_path, cancel_check=lambda: _cancel_requested(run_id))
             manifest["toolchain"] = {
                 "pg_dump_version": list(toolchain.dump_version),
-                "pg_dump_major": toolchain.dump_version[0],
+                "pg_dump_major": _version_release_major(toolchain.dump_version),
                 "pg_restore_version": list(toolchain.restore_version),
-                "pg_restore_major": toolchain.restore_version[0],
+                "pg_restore_major": _version_release_major(toolchain.restore_version),
             }
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
