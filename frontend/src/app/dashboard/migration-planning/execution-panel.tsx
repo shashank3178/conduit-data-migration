@@ -243,7 +243,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-4">
-        <Metric label="Source selected size" value={formatBytes(selected.source_size_bytes)} />
+        <Metric label="Source database size" value={formatBytes(selected.source_size_bytes)} />
         <Metric label="Archive size" value={formatBytes(selected.archive_size_bytes)} />
         <Metric label="Restored database size" value={formatBytes(selected.restored_size_bytes)} />
         <Metric label="Artifact state" value={pipeline?.artifact?.state ?? "Not created"} />
@@ -251,6 +251,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <Metric label="Dump throughput" value={selected.dump_throughput_mib_s == null ? "—" : `${selected.dump_throughput_mib_s.toFixed(2)} MiB/s`} />
         <Metric label="Restore duration" value={formatDuration(selected.restore_duration_ms)} />
         <Metric label="Restore throughput" value={selected.restore_throughput_mib_s == null ? "—" : `${selected.restore_throughput_mib_s.toFixed(2)} MiB/s`} />
+        <Metric label="Archive / source footprint" value={selected.source_size_bytes > 0 && selected.archive_size_bytes > 0 ? `${((selected.archive_size_bytes / selected.source_size_bytes) * 100).toFixed(1)}% (approx.)` : "—"} />
       </div>
 
       {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
