@@ -461,14 +461,14 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 db.commit()
                 return
             if artifact and artifact.state == "completed":
-                unfinished_dump = db.query(MigrationRunStage).filter_by(
-                    run_id=run.id, stage="dump", status="running"
+                unfinished_artifact = db.query(MigrationRunStage).filter_by(
+                    run_id=run.id, stage="artifact", status="running"
                 ).order_by(MigrationRunStage.created_at.desc()).first()
-                if unfinished_dump:
-                    unfinished_dump.status = "completed"
-                    unfinished_dump.finished_at = artifact.completed_at or datetime.now(UTC)
-                    unfinished_dump.heartbeat_at = unfinished_dump.finished_at
-                    unfinished_dump.metrics = {
+                if unfinished_artifact:
+                    unfinished_artifact.status = "completed"
+                    unfinished_artifact.finished_at = artifact.completed_at or datetime.now(UTC)
+                    unfinished_artifact.heartbeat_at = unfinished_artifact.finished_at
+                    unfinished_artifact.metrics = {
                         "archive_bytes": artifact.bytes,
                         "checksum_sha256": artifact.checksum_sha256,
                         "file_count": (artifact.manifest or {}).get("file_count", 0),
@@ -544,6 +544,17 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             )
             _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
             dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
+            with SessionLocal() as db:
+                current = db.get(MigrationRun, run_id)
+                current.dump_duration_ms = dump_duration_ms
+                db.commit()
+            _finish_stage(run_id, stage_record, metrics={
+                "duration_ms": dump_duration_ms,
+                "parallel_jobs": dump_jobs,
+                "archive_format": "directory",
+            })
+
+            stage_record = _start_stage(run_id, "artifact")
             archive_bytes, checksum, manifest = _archive_manifest(archive_path)
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
@@ -554,18 +565,18 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 saved_artifact.manifest = manifest
                 saved_artifact.completed_at = datetime.now(UTC)
                 current.archive_size_bytes = archive_bytes
-                current.dump_duration_ms = dump_duration_ms
                 current.dump_throughput_mib_s = round((archive_bytes / 1048576) / (dump_duration_ms / 1000), 3)
-                current.stage = "dump_complete"
+                current.stage = "artifact_complete"
                 _event(db, current, "dump_artifact_completed", artifact_id=str(saved_artifact.id),
                        archive_bytes=archive_bytes, checksum_sha256=checksum, file_count=manifest["file_count"])
                 db.commit()
                 run = current
                 artifact = saved_artifact
             _finish_stage(run_id, stage_record, metrics={
-                "archive_bytes": archive_bytes, "duration_ms": dump_duration_ms,
+                "archive_bytes": archive_bytes,
+                "checksum_sha256": checksum,
+                "file_count": manifest["file_count"],
                 "throughput_mib_s": run.dump_throughput_mib_s,
-                "checksum_sha256": checksum, "file_count": manifest["file_count"],
             })
         else:
             with SessionLocal() as db:
