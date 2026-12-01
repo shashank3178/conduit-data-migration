@@ -26,7 +26,7 @@ Parallel job counts are capped by the live connection headroom reported by each 
 
 Queue options include `conflict_policy` (`fail` or `replace`), `ownership_mode` (`current_user` or `preserve`), and `privilege_mode` (`omit` or `preserve`). `fail` never drops existing objects. `replace` uses `pg_restore --clean --if-exists` with the archive TOC list, so cleanup is limited to objects in that archive; back up the destination first. `current_user` and `omit` are managed-database-friendly defaults. `preserve` requires source roles to exist at the destination and sufficient role/ownership/grant privileges.
 
-If a restore is interrupted, the immutable archive is reused. The engine does not automatically clean a failed `fail`-policy restore because that could delete a pre-existing same-name destination object. An explicitly `replace`-authorized retry may clean only the archive-listed objects. If restore completed but validation was interrupted, the engine revalidates without replaying the restore.
+If a restore is interrupted, the immutable archive is reused. The engine does not automatically clean a failed `fail`-policy restore because that could delete a pre-existing same-name destination object. A run originally queued with `replace` may clean only the archive-listed objects when it is resumed. A run queued with `fail` is never silently upgraded to destructive cleanup; if it left partial objects, start a new run with explicit `replace` authorization after reviewing the target. If restore completed but validation was interrupted, the engine revalidates without replaying the restore.
 
 ## Legacy row-copy execution semantics
 
