@@ -1,0 +1,66 @@
+import pytest
+
+from app.services import postgres_tools
+
+
+def test_toolchain_prefers_lowest_compatible_dump_and_restore(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/14/pg_dump", "/pg/15/pg_dump", "/pg/16/pg_dump"],
+        "pg_restore": ["/pg/15/pg_restore", "/pg/16/pg_restore", "/pg/17/pg_restore"],
+    }
+    versions = {
+        "/pg/14/pg_dump": (14, 0, 0),
+        "/pg/15/pg_dump": (15, 0, 0),
+        "/pg/16/pg_dump": (16, 0, 0),
+        "/pg/15/pg_restore": (15, 0, 0),
+        "/pg/16/pg_restore": (16, 0, 0),
+        "/pg/17/pg_restore": (17, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    pair = postgres_tools.resolve_postgres_toolchain(15, 17)
+
+    assert pair.pg_dump == "/pg/15/pg_dump"
+    assert pair.pg_restore == "/pg/15/pg_restore"
+    assert pair.dump_version == (15, 0, 0)
+
+
+def test_toolchain_uses_intermediate_client_when_source_major_missing(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/16/pg_dump"],
+        "pg_restore": ["/pg/16/pg_restore", "/pg/17/pg_restore"],
+    }
+    versions = {
+        "/pg/16/pg_dump": (16, 0, 0),
+        "/pg/16/pg_restore": (16, 0, 0),
+        "/pg/17/pg_restore": (17, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    pair = postgres_tools.resolve_postgres_toolchain(15, 17)
+
+    assert pair.dump_version[0] == 16
+    assert pair.restore_version[0] == 16
+
+
+def test_toolchain_rejects_downgrade(monkeypatch):
+    with pytest.raises(postgres_tools.PostgreSQLToolError, match="downgrade"):
+        postgres_tools.resolve_postgres_toolchain(16, 15)
+
+
+def test_toolchain_reports_missing_compatible_binary(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/17/pg_dump"],
+        "pg_restore": ["/pg/17/pg_restore"],
+    }
+    versions = {
+        "/pg/17/pg_dump": (17, 0, 0),
+        "/pg/17/pg_restore": (17, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    with pytest.raises(postgres_tools.PostgreSQLToolError, match="No compatible PostgreSQL client pair"):
+        postgres_tools.resolve_postgres_toolchain(15, 16)
