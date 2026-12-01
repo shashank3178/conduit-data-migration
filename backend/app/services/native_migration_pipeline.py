@@ -356,7 +356,7 @@ def _archive_manifest(path: Path) -> tuple[int, str, dict]:
     for relative, size, file_checksum in hashed_files:
         total += size
         digest.update(relative.encode("utf-8"))
-        digest.update(b"\\x00")
+        digest.update(bytes([0]))
         digest.update(size.to_bytes(8, "big"))
         digest.update(bytes.fromhex(file_checksum))
         entries.append({"path": relative, "bytes": size, "sha256": file_checksum})
