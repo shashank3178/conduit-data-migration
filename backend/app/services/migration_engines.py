@@ -34,7 +34,7 @@ class EngineCapabilities:
 
 
 ENGINE_CAPABILITIES = {
-    "pg_dump_restore_v1": EngineCapabilities(
+    "pgcopydb_stream_v1": EngineCapabilities(\n        full_database=True,\n        selective_tables=False,\n        cross_major_version=True,\n        destination_conflicts=("fail", "replace"),\n    ),\n    "pg_dump_restore_v1": EngineCapabilities(
         full_database=True,
         selective_tables=False,
         cross_major_version=True,
@@ -80,8 +80,18 @@ class NativeArchiveEngine:
         execute_native_run(request.run_id, worker_id=request.worker_id)
 
 
+class PgcopydbStreamingEngine:
+    engine_id = "pgcopydb_stream_v1"
+
+    def execute(self, request: MigrationRequest) -> None:
+        from app.services.pgcopydb_pipeline import execute_pgcopydb_run
+
+        execute_pgcopydb_run(request.run_id, worker_id=request.worker_id)
+
+
 ENGINE_ADAPTERS: dict[str, MigrationEngine] = {
     "pg_dump_restore_v1": NativeArchiveEngine(),
+    "pgcopydb_stream_v1": PgcopydbStreamingEngine(),
 }
 
 
