@@ -284,17 +284,18 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                   )
             """).fetchall()
         }
-        source_referenced_roles = {
-            row[0] for row in source.execute("""
-                SELECT DISTINCT r.rolname
-                FROM pg_shdepend d
-                JOIN pg_roles r ON r.oid = d.refobjid
-                WHERE d.refclassid = 'pg_authid'::regclass
-                  AND d.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                  AND d.deptype IN ('o', 'a')
-                  AND r.rolname NOT LIKE 'pg_%'
-            """).fetchall()
-        }
+        role_dependencies = source.execute("""
+            SELECT DISTINCT r.rolname, d.deptype
+            FROM pg_shdepend d
+            JOIN pg_roles r ON r.oid = d.refobjid
+            WHERE d.refclassid = 'pg_authid'::regclass
+              AND d.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND d.deptype IN ('o', 'a')
+              AND r.rolname NOT LIKE 'pg_%'
+        """).fetchall()
+        source_owner_roles = {name for name, dependency in role_dependencies if dependency == 'o'}
+        source_acl_roles = {name for name, dependency in role_dependencies if dependency == 'a'}
+        source_referenced_roles = source_owner_roles | source_acl_roles
         source_capacity = source.execute("""
             SELECT current_setting('max_connections')::int,
                    (SELECT count(*)::int FROM pg_stat_activity),
@@ -354,9 +355,13 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         installed_extensions = dict(destination.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
-        destination_roles = {
-            row[0] for row in destination.execute("SELECT rolname FROM pg_roles").fetchall()
+        destination_role_membership = {
+            row[0]: bool(row[1]) for row in destination.execute("""
+                SELECT rolname, pg_has_role(current_user, oid, 'MEMBER')
+                FROM pg_roles
+            """).fetchall()
         }
+        destination_roles = set(destination_role_membership)
         destination_schema_rights = {
             row[0]: bool(row[1]) for row in destination.execute("""
                 SELECT n.nspname, has_schema_privilege(current_user, n.oid, 'CREATE')
@@ -437,12 +442,27 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
     if not destination_info[6]:
         raise ValueError("Destination role requires CREATE privilege on the public schema.")
     if ownership_mode == "preserve" or privilege_mode == "preserve":
-        missing_roles = sorted(source_referenced_roles - destination_roles)
+        required_roles = set()
+        if ownership_mode == "preserve":
+            required_roles.update(source_owner_roles)
+        if privilege_mode == "preserve":
+            required_roles.update(source_acl_roles)
+        missing_roles = sorted(required_roles - destination_roles)
         if missing_roles:
             raise ValueError(
                 "Ownership/privilege preservation requires these source roles to exist on the destination: "
                 + ", ".join(missing_roles[:30])
             )
+        if ownership_mode == "preserve" and not target_is_superuser:
+            roles_without_membership = sorted(
+                role for role in source_owner_roles
+                if not destination_role_membership.get(role, False)
+            )
+            if roles_without_membership:
+                raise ValueError(
+                    "Destination account cannot assume these source owner roles: "
+                    + ", ".join(roles_without_membership[:30])
+                )
     return {
         "source_server_version_num": source_info[0],
         "destination_server_version_num": destination_info[0],
