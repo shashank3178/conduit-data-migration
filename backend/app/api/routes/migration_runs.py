@@ -53,8 +53,6 @@ def start_run(
     if plan.status != "ready":
         raise HTTPException(status_code=409, detail="Validate the native migration plan before starting execution.")
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
-    if not selected:
-        raise HTTPException(status_code=422, detail="Select at least one source table.")
     run = MigrationRun(
         project_id=project_id, owner_id=user.id, plan_id=plan.id,
         batch_size=payload.batch_size, write_strategy=payload.write_strategy,
