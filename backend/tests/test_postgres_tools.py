@@ -10,7 +10,7 @@ from app.services import postgres_tools as tools
 def credentials():
     return tools.PostgreSQLCredentials(
         host="db.example", port=5432, database="app", username="migrator",
-        password="p:a\\ss",
+        password=r"p:a\\ss",
     )
 
 
@@ -18,14 +18,7 @@ def test_pgpass_escapes_colons_and_backslashes():
     assert tools._pgpass_escape(r"p:a\\ss") == r"p\\:a\\\\ss"
 
 
-def test_temporary_pgpass_is_private_and_removed(monkeypatch):
-    seen = {}
-
-    @tools.contextmanager
-    def capture(_credentials):
-        yield "/tmp/fake-pgpass"
-
-    # Exercise the real context manager and inspect the file during its lifetime.
+def test_temporary_pgpass_is_private_and_removed():
     with tools.temporary_pgpass(credentials()) as path:
         assert Path(path).exists()
         content = Path(path).read_text(encoding="utf-8")
@@ -37,7 +30,6 @@ def test_temporary_pgpass_is_private_and_removed(monkeypatch):
 
 def test_runner_uses_pgpass_and_never_passes_password_in_argv(monkeypatch):
     observed = {}
-
     monkeypatch.setattr(tools, "resolve_postgres_tool", lambda _name: "/usr/bin/pg_dump")
 
     def fake_run(command, **kwargs):
@@ -51,14 +43,18 @@ def test_runner_uses_pgpass_and_never_passes_password_in_argv(monkeypatch):
     monkeypatch.setattr(tools.subprocess, "run", fake_run)
     monkeypatch.setenv("PGPASSWORD", "ambient-secret")
 
-    result = tools.run_postgres_tool("pg_dump", ["--format=directory", "--file=/tmp/archive"], credentials())
+    result = tools.run_postgres_tool(
+        "pg_dump", ["--format=directory", "--file=/tmp/archive"], credentials()
+    )
 
     assert result.stdout == "dump ok"
-    assert observed["command"] == ["/usr/bin/pg_dump", "--format=directory", "--file=/tmp/archive"]
+    assert observed["command"] == [
+        "/usr/bin/pg_dump", "--format=directory", "--file=/tmp/archive"
+    ]
     assert credentials().password not in " ".join(observed["command"])
     assert observed["env"].get("PGPASSWORD") is None
     assert observed["shell"] is False
-    assert "p\\:a" in observed["passfile_content"] or "p\\\\:a" in observed["passfile_content"]
+    assert "p\\:a" in observed["passfile_content"]
 
 
 def test_runner_raises_sanitized_error_for_nonzero_exit(monkeypatch):
@@ -66,11 +62,15 @@ def test_runner_raises_sanitized_error_for_nonzero_exit(monkeypatch):
     monkeypatch.setattr(
         tools.subprocess,
         "run",
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=2, stdout="", stderr="restore failed"),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=2, stdout="", stderr="restore failed"
+        ),
     )
 
     with pytest.raises(tools.PostgreSQLToolError, match="exit code 2") as error:
-        tools.run_postgres_tool("pg_restore", ["--exit-on-error", "/tmp/archive"], credentials())
+        tools.run_postgres_tool(
+            "pg_restore", ["--exit-on-error", "/tmp/archive"], credentials()
+        )
 
     assert error.value.exit_code == 2
     assert error.value.stderr_tail == "restore failed"
