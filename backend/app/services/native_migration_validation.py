@@ -29,7 +29,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_FINGERPRINT_CHUNK_ROWS = 100_000
 
 
-def _connect(record: DatabaseConnection, application_name: str):
+def _connect(record: DatabaseConnection | str, application_name: str):
+    if isinstance(record, str):
+        return psycopg.connect(record, application_name=application_name, autocommit=True)
     return psycopg.connect(
         host=record.host,
         port=record.port,
