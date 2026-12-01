@@ -195,6 +195,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   }
 
   const sourceDatabaseBytes = planMetrics?.source?.physical_bytes ?? 0;
+  const preflightMetrics = pipeline?.stages?.find((stage: any) => stage.stage === "preflight" && stage.status === "completed")?.metrics;
 
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
@@ -298,6 +299,14 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <Metric label="Archive / source footprint" value={selected.source_size_bytes > 0 && selected.archive_size_bytes > 0 ? `${((selected.archive_size_bytes / selected.source_size_bytes) * 100).toFixed(1)}% (approx.)` : "—"} />
       </div>
 
+      {preflightMetrics && <div className="rounded-lg border p-3 text-xs text-slate-600">
+        <p className="font-semibold text-slate-800">Selected PostgreSQL client toolchain</p>
+        <p className="mt-1">pg_dump {preflightMetrics.pg_dump_version ?? "—"} · pg_restore {preflightMetrics.pg_restore_version ?? "—"}</p>
+        <p>Effective parallel jobs: dump {preflightMetrics.effective_dump_jobs ?? "—"} · restore {preflightMetrics.effective_restore_jobs ?? "—"}</p>
+        {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
+          <p key={index} className="mt-1 text-amber-700">{warning}</p>)}
+        <p className="mt-1">Conflict policy: {pipeline?.conflict_policy ?? "fail"} · Ownership: {pipeline?.ownership_mode ?? "current_user"} · ACLs: {pipeline?.privilege_mode ?? "omit"}</p>
+      </div>}
       {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
         <p className="font-semibold text-slate-700">Immutable directory archive</p>
         <p className="mt-1 break-all text-slate-600">SHA-256: {pipeline.artifact.checksum_sha256 ?? "Pending"}</p>
