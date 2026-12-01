@@ -7,6 +7,7 @@ import {
   getMigrationRun,
   getMigrationRunPipeline,
   getMigrationRunReport,
+  getMigrationRunValidation,
   listMigrationRuns,
   resumeMigrationRun,
   startMigrationRun,
@@ -18,6 +19,7 @@ type Run = {
   status: string;
   pipeline_version: string;
   stage: string;
+  validation_status: string;
   source_size_bytes: number;
   archive_size_bytes: number;
   restored_size_bytes: number;
@@ -67,6 +69,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   const [runs, setRuns] = useState<Run[]>([]);
   const [selected, setSelected] = useState<Run | null>(null);
   const [pipeline, setPipeline] = useState<any>(null);
+  const [validationReport, setValidationReport] = useState<any>(null);
   const [planMetrics, setPlanMetrics] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -81,12 +84,14 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       setPipeline(null);
       return;
     }
-    const [detail, stageInfo] = await Promise.all([
+    const [detail, stageInfo, validationInfo] = await Promise.all([
       getMigrationRun(projectId, planId, chosen.id),
       getMigrationRunPipeline(projectId, planId, chosen.id),
+      getMigrationRunValidation(projectId, planId, chosen.id),
     ]);
     setSelected(detail);
     setPipeline(stageInfo);
+    setValidationReport(validationInfo);
   }, [projectId, planId, selected?.id]);
 
   useEffect(() => {
@@ -99,13 +104,15 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       setRuns(latest);
       setPlanMetrics(metrics);
       if (latest[0]) {
-        const [detail, stageInfo] = await Promise.all([
+        const [detail, stageInfo, validationInfo] = await Promise.all([
           getMigrationRun(projectId, planId, latest[0].id),
           getMigrationRunPipeline(projectId, planId, latest[0].id),
+          getMigrationRunValidation(projectId, planId, latest[0].id),
         ]);
         if (active) {
           setSelected(detail);
           setPipeline(stageInfo);
+          setValidationReport(validationInfo);
         }
       }
     }).catch((cause) => {
@@ -115,7 +122,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   }, [projectId, planId]);
 
   useEffect(() => {
-    if (!selected || !["queued", "running", "cancel_requested"].includes(selected.status)) return;
+    if (!selected || (!["queued", "running", "cancel_requested"].includes(selected.status) && !["pending", "running", "error"].includes(selected.validation_status))) return;
     const timer = window.setInterval(() => {
       refresh(selected.id).catch((cause) => setError(
         cause instanceof Error ? cause.message : "Could not refresh pipeline status."
@@ -259,6 +266,26 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <p className="mt-1 break-all text-slate-600">SHA-256: {pipeline.artifact.checksum_sha256 ?? "Pending"}</p>
         <p className="mt-1 text-slate-500">{pipeline.artifact.manifest?.file_count ?? 0} files · {formatBytes(pipeline.artifact.bytes)}</p>
       </div>}
+
+      <div className="rounded-lg border p-3">
+        <h4 className="text-sm font-semibold">Independent validation</h4>
+        <p className="mt-1 text-xs text-slate-600">
+          Object definitions, partition-level row fingerprints and sequence state are checked after restore.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+          <Metric label="Validation status" value={validationReport?.status ?? selected.validation_status ?? "pending"} />
+          <Metric label="Objects compared" value={String(validationReport?.report?.checks?.objects?.source_count ?? "—")} />
+          <Metric label="Data partitions compared" value={String(validationReport?.report?.checks?.partitioned_data?.tables_compared ?? "—")} />
+          <Metric label="Sequence mismatches" value={String(validationReport?.report?.checks?.sequences?.mismatch_count ?? "—")} />
+        </div>
+        {validationReport?.report && <div className="mt-3 space-y-1 text-xs text-slate-600">
+          <p>Object mismatches: {validationReport.report.checks.objects.missing_count + validationReport.report.checks.objects.unexpected_count + validationReport.report.checks.objects.changed_count}</p>
+          <p>Data partition mismatches: {validationReport.report.checks.partitioned_data.mismatch_count}</p>
+          <p>Rows fingerprinted: {Number(validationReport.report.checks.partitioned_data.source_rows ?? 0).toLocaleString()}</p>
+          <p>Validation duration: {formatDuration(validationReport.report.duration_ms)}</p>
+        </div>}
+        {validationReport?.last_error?.message && <p className="mt-2 text-xs text-red-700">{validationReport.last_error.message}</p>}
+      </div>
 
       <div>
         <h4 className="mb-2 text-sm font-semibold">Pipeline stage history</h4>
