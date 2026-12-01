@@ -58,6 +58,8 @@ jobs:
           app/services/postgres_archive.py
           app/services/postgres_tools.py
           app/services/migration_plan_service.py
+          tests/test_native_migration_validation.py
+          scripts/benchmark_native_pipeline.py
       - name: Apply native pipeline migration branch
         run: alembic upgrade a9b7c4d2e610
       - name: Install PostgreSQL client tools
