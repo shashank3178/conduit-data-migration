@@ -73,7 +73,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   const [planMetrics, setPlanMetrics] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [conflictPolicy, setConflictPolicy] = useState<"fail" | "replace">("fail");
+  const [engine, setEngine] = useState<"pg_dump_restore_v1" | "pgcopydb_stream_v1">("pg_dump_restore_v1");\n  const [tableJobs, setTableJobs] = useState(0);\n  const [indexJobs, setIndexJobs] = useState(0);\n  const [splitThreshold, setSplitThreshold] = useState(10);\n  const [conflictPolicy, setConflictPolicy] = useState<"fail" | "replace">("fail");
   const [ownershipMode, setOwnershipMode] = useState<"current_user" | "preserve">("current_user");
   const [privilegeMode, setPrivilegeMode] = useState<"omit" | "preserve">("omit");
 
@@ -200,7 +200,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
       <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Native PostgreSQL execution</p>
-      <h2 className="mt-1 text-lg font-semibold">5. Dump, artifact, restore and validation</h2>
+      <h2 className="mt-1 text-lg font-semibold">5. Native migration execution and validation</h2>
       <p className="mt-1 text-sm text-slate-600">
         The worker runs parallel pg_dump for the complete database into a directory archive, verifies and persists the artifact,
         then restores it with bounded pg_restore parallelism. A completed dump is reused when restore is retried. Restore cleanup is scoped to archive objects and catalog validation follows restore.
@@ -247,8 +247,8 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
           <option value="preserve">Preserve source grants</option>
         </select>
       </label>
-      {conflictPolicy === "replace" && <p className="sm:col-span-3 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
-        Replace is destructive: pg_restore will drop and recreate only objects listed in the source archive. Back up the destination first.
+      {engine === "pgcopydb_stream_v1" && <div className="sm:col-span-3 grid gap-3 rounded-md bg-slate-50 p-3 sm:grid-cols-3">\n        <label className="text-xs font-medium text-slate-700">Table COPY jobs (0 = adaptive)\n          <input type="number" min="0" max="64" value={tableJobs} onChange={(event) => setTableJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <label className="text-xs font-medium text-slate-700">Index jobs (0 = adaptive)\n          <input type="number" min="0" max="64" value={indexJobs} onChange={(event) => setIndexJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <label className="text-xs font-medium text-slate-700">Split tables larger than (GiB)\n          <input type="number" min="0" max="1024" step="1" value={splitThreshold} onChange={(event) => setSplitThreshold(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <p className="sm:col-span-3 text-xs text-slate-600">pgcopydb streams table data directly between servers, creates indexes concurrently and splits oversized tables into independent COPY ranges. A zero split threshold disables same-table splitting.</p>\n      </div>}\n      {conflictPolicy === "replace" && <p className="sm:col-span-3 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+        Replace is destructive: the selected engine may drop destination objects before copying. Back up the destination first.
       </p>}
       {(ownershipMode === "preserve" || privilegeMode === "preserve") && <p className="sm:col-span-3 text-xs text-slate-600">
         Preservation requires referenced source roles to exist on the destination and the destination account to have sufficient ownership and grant privileges.
