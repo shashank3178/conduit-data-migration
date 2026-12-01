@@ -484,6 +484,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 db.commit()
                 if artifact is not None:
                     db.refresh(artifact)
+            db.refresh(source_record)
+            db.refresh(destination_record)
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if not reuse_completed_artifact:
