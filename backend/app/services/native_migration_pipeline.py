@@ -223,10 +223,10 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         unreadable_tables = int(source.execute("""
             SELECT count(*) FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p')
+            WHERE c.relkind IN ('r', 'p', 'm')
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg_%'
-              AND CASE WHEN c.relkind IN ('r', 'p') THEN NOT has_table_privilege(c.oid, 'SELECT') ELSE false END
+              AND NOT has_table_privilege(c.oid, 'SELECT')
         """).fetchone()[0])
         unreadable_sequences = int(source.execute("""
             SELECT count(*) FROM pg_class c
