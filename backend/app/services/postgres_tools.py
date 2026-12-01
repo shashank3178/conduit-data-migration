@@ -163,7 +163,7 @@ def resolve_postgres_toolchain(source_major: int, destination_major: int, *, min
         if not max(source_major, minimum_dump_major or source_major) <= _release_major(dump_version) <= destination_major:
             continue
         for restore_version, restore_path in restores:
-            if _release_major(dump_version) <= _release_major(restore_version) <= destination_major:
+            if _release_major(dump_version) <= _release_major(restore_version):
                 pairs.append((dump_version, restore_version, dump_path, restore_path))
     if not pairs:
         dump_found = sorted({_release_major(version) for version, _ in dumps})
