@@ -248,10 +248,17 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
     ).all()
     if not tables:
         raise ValueError("The migration plan has no selected tables.")
-    unsupported = [t for t in tables if t.source_table_type not in {"table", "BASE TABLE", "partitioned table"}]
+    unsupported = [
+        t for t in tables
+        if t.source_table_type != "table"
+        or (t.source_schema, t.source_table) != (t.destination_schema, t.destination_table)
+    ]
     if unsupported:
         names = ", ".join(f"{t.source_schema}.{t.source_table}" for t in unsupported[:5])
-        raise ValueError(f"Native archive selection currently supports tables only; unsupported: {names}")
+        raise ValueError(
+            "Native pg_dump/pg_restore currently requires regular tables with unchanged schema/table names: "
+            + names
+        )
     return tables
 
 
