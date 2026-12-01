@@ -40,7 +40,7 @@ def resolve_pgcopydb() -> tuple[str, str]:
         raise RuntimeError(f"pgcopydb was not found. {platform_note}")
     try:
         result = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True,
+            [executable, "version"], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10, check=True,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -114,7 +114,7 @@ def _extension_report(source: DatabaseConnection, target: DatabaseConnection) ->
         installed = target_ext.get(name)
         report.append({
             "name": name, "source_version": version, "destination_version": installed,
-            "status": "installed" if installed else "missing",
+            "status": "missing" if not installed else ("version-mismatch" if installed != version else "installed"),
             "hook": "pgcopydb-native" if name in {"timescaledb", "citus"} else "standard",
         })
     missing = [item["name"] for item in report if item["status"] == "missing"]
@@ -197,7 +197,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
         "clone", "--dir", str(workdir),
         "--table-jobs", str(table_jobs), "--index-jobs", str(index_jobs),
         "--restore-jobs", str(max(1, min(index_jobs, total_budget))),
-        "--fail-fast", "--verbose",
+        "--fail-fast",
     ]
     split_bytes = int(options.get("split_tables_larger_than_bytes", 10 * 1024**3))
     if split_bytes > 0:
