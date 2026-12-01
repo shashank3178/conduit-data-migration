@@ -88,9 +88,9 @@ def build_pg_restore_args(target: PostgreSQLTarget, options: RestoreOptions) -> 
         raise ValueError("Ownership mode must be current_user or preserve.")
     if options.privilege_mode not in {"omit", "preserve"}:
         raise ValueError("Privilege mode must be omit or preserve.")
-    if options.no_owner or options.ownership_mode == "current_user":
+    if options.ownership_mode == "current_user" or (options.no_owner and options.ownership_mode != "preserve"):
         args.append("--no-owner")
-    if options.no_acl or options.privilege_mode == "omit":
+    if options.privilege_mode == "omit" or (options.no_acl and options.privilege_mode != "preserve"):
         args.append("--no-acl")
     policy = options.conflict_policy.strip().lower()
     if policy not in {"fail", "replace"}:
