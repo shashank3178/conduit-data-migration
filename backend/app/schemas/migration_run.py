@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 RunStatus = Literal["queued", "running", "completed", "failed", "cancel_requested", "cancelled", "partially_failed"]
 PipelineVersion = Literal["pg_dump_restore_v1"]
+ConflictPolicy = Literal["fail", "replace"]
 WriteStrategy = Literal["INSERT_ONLY", "UPSERT"]
 
 
@@ -14,6 +15,7 @@ class MigrationRunCreate(BaseModel):
     write_strategy: WriteStrategy = "INSERT_ONLY"
     max_retries: int = Field(default=3, ge=0, le=10)
     pipeline_version: PipelineVersion = "pg_dump_restore_v1"
+    conflict_policy: ConflictPolicy = "fail"
 
 
 class MigrationRunTableResponse(BaseModel):
