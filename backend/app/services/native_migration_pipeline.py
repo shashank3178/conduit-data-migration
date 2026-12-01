@@ -169,8 +169,23 @@ def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: 
         db.commit()
 
 
-def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection) -> dict:
-    conflict_policy = os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower()
+
+def _run_conflict_policy(run_id: uuid.UUID) -> str:
+    """Read the immutable per-run conflict policy, falling back for legacy runs."""
+    with SessionLocal() as db:
+        event = db.query(MigrationRunEvent).filter_by(
+            run_id=run_id, event_type="run_queued"
+        ).order_by(MigrationRunEvent.created_at.desc()).first()
+        policy = (event.details or {}).get("conflict_policy") if event else None
+    if policy is None:
+        policy = os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail")
+    policy = str(policy).strip().lower()
+    if policy not in {"fail", "replace"}:
+        raise ValueError(f"Unsupported native restore conflict policy: {policy}")
+    return policy
+
+def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection, conflict_policy: str = "fail") -> dict:
+    conflict_policy = conflict_policy.strip().lower()
     if conflict_policy not in {"fail", "replace"}:
         raise ValueError(
             "CONDUIT_RESTORE_CONFLICT_POLICY must be 'fail' or 'replace'. "
@@ -576,7 +591,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             stage_record = _start_stage(run_id, "preflight")
             dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
             restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
-            preflight = _preflight(source_record, destination_record)
+            conflict_policy = _run_conflict_policy(run_id)
+            preflight = _preflight(source_record, destination_record, conflict_policy=conflict_policy)
             free_bytes = shutil.disk_usage(_artifact_root()).free
             preflight["artifact_storage_free_bytes"] = free_bytes
             if preflight["source_connections_free"] < dump_jobs + 1:
@@ -703,7 +719,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             jobs=restore_jobs,
             no_owner=True,
             no_acl=True,
-            replace_objects=os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower() == "replace",
+            replace_objects=conflict_policy == "replace",
             toc_list=toc_path,
         )
         started = time.monotonic()
