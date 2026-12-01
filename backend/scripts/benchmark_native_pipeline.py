@@ -23,8 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from cryptography.fernet import Fernet
 import psycopg
+from cryptography.fernet import Fernet
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -178,6 +178,10 @@ def run_benchmark(admin_dsn: str, row_counts: list[int], jobs: int, payload_byte
             free_bytes = shutil.disk_usage(archive_root).free
             if free_bytes < preflight["source_size_bytes"]:
                 raise RuntimeError("Benchmark artifact volume has less free space than the source database footprint.")
+            if preflight["source_connections_free"] < jobs + 1:
+                raise RuntimeError("Benchmark source connection capacity is below pg_dump parallelism.")
+            if preflight["destination_connections_free"] < jobs:
+                raise RuntimeError("Benchmark destination connection capacity is below pg_restore parallelism.")
             dump_client = subprocess.run([_tool("pg_dump"), "--version"], capture_output=True, text=True, check=True).stdout.strip()
             restore_client = subprocess.run([_tool("pg_restore"), "--version"], capture_output=True, text=True, check=True).stdout.strip()
             if _client_major(dump_client) != preflight["source_server_version_num"] // 10000:
