@@ -17,6 +17,7 @@ class PostgreSQLTarget:
 class DumpOptions:
     archive_directory: Path
     jobs: int = 4
+    compression: int = 0
     schemas: tuple[str, ...] = ()
     tables: tuple[tuple[str, str], ...] = ()
     include_blobs: bool = True
@@ -43,13 +44,15 @@ def _connection_args(target: PostgreSQLTarget) -> list[str]:
 def build_pg_dump_args(target: PostgreSQLTarget, options: DumpOptions) -> list[str]:
     if not 1 <= options.jobs <= 32:
         raise ValueError("Dump parallelism must be between 1 and 32.")
+    if not 0 <= options.compression <= 9:
+        raise ValueError("Dump compression must be between 0 and 9.")
     archive = Path(options.archive_directory)
     if archive.exists() and (not archive.is_dir() or any(archive.iterdir())):
         raise ValueError("Dump archive directory must be empty or not yet created.")
     if options.schemas and options.tables:
         raise ValueError("Choose schema selection or table selection, not both.")
 
-    args = ["--format=directory", f"--jobs={options.jobs}", f"--file={archive}"]
+    args = ["--format=directory", f"--jobs={options.jobs}", f"--compress={options.compression}", f"--file={archive}"]
     args.extend(_connection_args(target))
     args.extend(["--dbname", target.database])
     if not options.include_blobs:
