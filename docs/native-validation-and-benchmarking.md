@@ -79,7 +79,7 @@ Use a dedicated PostgreSQL host and storage volume for performance conclusions;
 running source and destination on the same host is useful for repeatability but
 does not model a network-separated migration.
 
-GitHub Actions runs a small 10k/50k-row smoke benchmark and publishes the JSON
+GitHub Actions runs a progressive 100k/500k/1m-row benchmark and publishes the JSON
 report as the `native-pipeline-benchmark` workflow artifact. It is a functional
 regression check, not an enterprise-scale performance claim. Larger scale
 results must be collected on the target infrastructure and compared with
