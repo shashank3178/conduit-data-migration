@@ -9,10 +9,10 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
 from app.db.session import SessionLocal
-from app.models.migration_run import MigrationRun
 from app.models.migration_pipeline import MigrationRunStage
-from app.services.migration_queue import claim_next_run, recover_stale_runs, fail_retired_legacy_run
-from app.services.native_migration_pipeline import execute_native_run, PIPELINE_VERSION
+from app.models.migration_run import MigrationRun
+from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
+from app.services.native_migration_pipeline import PIPELINE_VERSION, execute_native_run
 
 _shutdown = False
 
