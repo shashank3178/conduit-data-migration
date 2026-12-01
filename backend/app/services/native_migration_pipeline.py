@@ -794,7 +794,12 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         )
         source_major = preflight["source_server_version_num"] // 10000
         destination_major = preflight["destination_server_version_num"] // 10000
-        toolchain = resolve_postgres_toolchain(source_major, destination_major)
+        archive_toolchain = (artifact.manifest or {}).get("toolchain", {}) if artifact else {}
+        archive_dump_major = archive_toolchain.get("pg_dump_major")
+        toolchain = resolve_postgres_toolchain(
+            source_major, destination_major,
+            minimum_dump_major=int(archive_dump_major) if archive_dump_major else None,
+        )
         dump_client_version = ".".join(map(str, toolchain.dump_version))
         restore_client_version = ".".join(map(str, toolchain.restore_version))
         preflight.update({
@@ -881,6 +886,12 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
 
             stage_record = _start_stage(run_id, "artifact")
             archive_bytes, checksum, manifest = _archive_manifest(archive_path, cancel_check=lambda: _cancel_requested(run_id))
+            manifest["toolchain"] = {
+                "pg_dump_version": list(toolchain.dump_version),
+                "pg_dump_major": toolchain.dump_version[0],
+                "pg_restore_version": list(toolchain.restore_version),
+                "pg_restore_major": toolchain.restore_version[0],
+            }
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
                 saved_artifact = db.query(MigrationArtifact).filter_by(run_id=run_id).one()
