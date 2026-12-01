@@ -267,6 +267,15 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         installed_extensions = dict(destination.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
+        target_is_superuser = bool(destination.execute(
+            "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
+        ).fetchone()[0])
+        available_extensions = {
+            (name, version): bool(trusted)
+            for name, version, trusted in destination.execute(
+                "SELECT name, version, trusted FROM pg_available_extension_versions"
+            ).fetchall()
+        }
         destination_capacity = destination.execute("""
             SELECT current_setting('max_connections')::int,
                    (SELECT count(*)::int FROM pg_stat_activity),
@@ -293,13 +302,17 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
     incompatible_extensions = []
     for name, version in source_extensions.items():
         installed_version = installed_extensions.get(name)
-        if installed_version != version:
-            incompatible_extensions.append(
-                f"{name} target={installed_version or 'not installed'}, source={version}"
-            )
+        if installed_version and installed_version != version:
+            incompatible_extensions.append(f"{name} target={installed_version}, source={version}")
+        elif not installed_version:
+            trusted = available_extensions.get((name, version))
+            if trusted is None:
+                incompatible_extensions.append(f"{name} ({version}) package/version unavailable")
+            elif not trusted and not target_is_superuser:
+                incompatible_extensions.append(f"{name} ({version}) requires a superuser to install")
     if incompatible_extensions:
         raise ValueError(
-            "Install matching PostgreSQL extensions on the destination before migration: "
+            "Destination extension prerequisites are not satisfied: "
             + ", ".join(incompatible_extensions)
         )
     if not destination_info[6]:
@@ -326,6 +339,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_extensions": source_extensions,
         "destination_create_privilege": bool(destination_info[5]),
         "destination_public_schema_create_privilege": bool(destination_info[6]),
+        "destination_is_superuser": target_is_superuser,
         "source_connections_free": max(0, source_capacity[0] - source_capacity[1] - source_capacity[2]),
         "destination_connections_free": max(0, destination_capacity[0] - destination_capacity[1] - destination_capacity[2]),
     }
