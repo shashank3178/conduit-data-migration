@@ -71,17 +71,27 @@ def select_engine(
     return engine_id
 
 
+class NativeArchiveEngine:
+    engine_id = "pg_dump_restore_v1"
+
+    def execute(self, request: MigrationRequest) -> None:
+        from app.services.native_migration_pipeline import execute_native_run
+
+        execute_native_run(request.run_id, worker_id=request.worker_id)
+
+
+ENGINE_ADAPTERS: dict[str, MigrationEngine] = {
+    "pg_dump_restore_v1": NativeArchiveEngine(),
+}
+
+
 def is_supported_engine(engine_id: str | None) -> bool:
-    return bool(engine_id and engine_id in ENGINE_CAPABILITIES)
+    return bool(engine_id and engine_id in ENGINE_ADAPTERS)
 
 
 def execute_migration_run(engine_id: str, run_id: uuid.UUID, worker_id: str | None = None) -> None:
     """Dispatch a durable run to its registered engine implementation."""
-    if not is_supported_engine(engine_id):
+    adapter = ENGINE_ADAPTERS.get(engine_id)
+    if adapter is None:
         raise ValueError(f"Migration engine '{engine_id}' is not registered.")
-    if engine_id == "pg_dump_restore_v1":
-        from app.services.native_migration_pipeline import execute_native_run
-
-        execute_native_run(run_id, worker_id=worker_id)
-        return
-    raise ValueError(f"Migration engine '{engine_id}' has no execution adapter.")
+    adapter.execute(MigrationRequest(run_id=run_id, worker_id=worker_id))
