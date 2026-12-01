@@ -325,11 +325,6 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         )
     if not destination_info[6]:
         raise ValueError("Destination role requires CREATE privilege on the public schema.")
-    if destination_info[4] > 0:
-        raise ValueError(
-            "The destination database is not empty. The native restore pipeline currently requires a fresh target database; "
-            "it will not overwrite existing objects."
-        )
     return {
         "source_server_version_num": source_info[0],
         "destination_server_version_num": destination_info[0],
@@ -665,7 +660,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             # A retry can encounter objects partially created by the previous
             # failed restore attempt. The archive is immutable and the target
             # was required to be empty at preflight.
-            replace_objects=restore_attempts > 0,
+            replace_objects=os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower() == "replace",
         )
         started = time.monotonic()
         _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
