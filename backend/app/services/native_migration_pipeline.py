@@ -77,6 +77,7 @@ def _assert_not_cancelled(run_id: uuid.UUID) -> None:
 
 
 def _stage_start(db: Session, run: MigrationRun, stage: str) -> MigrationRunStage:
+    run = db.get(MigrationRun, run.id)
     now = datetime.now(UTC)
     previous = db.query(MigrationRunStage).filter_by(run_id=run.id, stage=stage, status="running").all()
     for item in previous:
@@ -101,6 +102,7 @@ def _stage_start(db: Session, run: MigrationRun, stage: str) -> MigrationRunStag
 
 
 def _stage_finish(db: Session, run: MigrationRun, stage_record: MigrationRunStage, *, metrics=None, exit_code=0) -> None:
+    run = db.get(MigrationRun, run.id)
     now = datetime.now(UTC)
     stage_record.status = "completed"
     stage_record.finished_at = now
