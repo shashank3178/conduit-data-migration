@@ -6,7 +6,7 @@ import pytest
 
 from app.schemas.migration_run import MigrationRunCreate
 from app.services.migration_engines import ENGINE_CAPABILITIES, is_supported_engine, select_engine
-from app.services.pgcopydb_pipeline import _pguri, _private_pgpass, resolve_pgcopydb
+from app.services.pgcopydb_pipeline import (\n    _check_pgcopydb_server_compatibility, _pguri, _private_pgpass, resolve_pgcopydb,\n)
 
 
 def test_pgcopydb_engine_is_registered_and_full_database():
@@ -98,3 +98,14 @@ def test_pgcopydb_pgpass_file_contains_both_endpoints_and_is_private(monkeypatch
             assert Path(path).stat().st_mode & 0o777 == 0o600
     finally:
         Path(path).unlink(missing_ok=True)
+
+
+def test_pgcopydb_version_compatibility_accepts_advertised_major_versions():
+    output = "pgcopydb version 0.18; compatible with Postgres 14, 15, 16, 17, and 18"
+    _check_pgcopydb_server_compatibility(output, 16, 18)
+
+
+def test_pgcopydb_version_compatibility_rejects_unadvertised_major_versions():
+    output = "pgcopydb version 0.18; compatible with Postgres 14, 15, 16, 17, and 18"
+    with pytest.raises(RuntimeError, match="does not advertise compatibility"):
+        _check_pgcopydb_server_compatibility(output, 16, 19)
