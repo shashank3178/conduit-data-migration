@@ -303,6 +303,34 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             root = _artifact_root()
             run_dir = root / str(run.id)
             archive_path = Path(artifact.storage_uri) if artifact else run_dir / "archive"
+            completed_restore = db.query(MigrationRunStage).filter_by(
+                run_id=run.id, stage="restore", status="completed"
+            ).order_by(MigrationRunStage.created_at.desc()).first()
+            if completed_restore:
+                # Worker died after persisting restore completion but before
+                # finalizing the parent run row.
+                run.status = "completed"
+                run.stage = "restore_complete"
+                run.validation_status = "pending"
+                run.finished_at = run.finished_at or datetime.now(UTC)
+                run.heartbeat_at = datetime.now(UTC)
+                db.commit()
+                return
+            if artifact and artifact.state == "completed":
+                unfinished_dump = db.query(MigrationRunStage).filter_by(
+                    run_id=run.id, stage="dump", status="running"
+                ).order_by(MigrationRunStage.created_at.desc()).first()
+                if unfinished_dump:
+                    unfinished_dump.status = "completed"
+                    unfinished_dump.finished_at = artifact.completed_at or datetime.now(UTC)
+                    unfinished_dump.heartbeat_at = unfinished_dump.finished_at
+                    unfinished_dump.metrics = {
+                        "archive_bytes": artifact.bytes,
+                        "checksum_sha256": artifact.checksum_sha256,
+                        "file_count": (artifact.manifest or {}).get("file_count", 0),
+                        "recovered_after_worker_restart": True,
+                    }
+                    db.commit()
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
@@ -400,6 +428,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
                   destination_credentials, run_id)
         restore_duration_ms = max(1, round((time.monotonic() - started) * 1000))
+        _assert_not_cancelled(run_id)
         with psycopg.connect(
             host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
             user=destination_record.username, password=decrypt_password(destination_record.password_encrypted),
@@ -411,19 +440,25 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             run.restored_size_bytes = restored_size
             run.restore_duration_ms = restore_duration_ms
             run.restore_throughput_mib_s = round((artifact.bytes / 1048576) / (restore_duration_ms / 1000), 3)
-            run.status = "completed"
-            run.stage = "restore_complete"
-            run.validation_status = "pending"
-            run.finished_at = datetime.now(UTC)
             run.heartbeat_at = datetime.now(UTC)
             _event(db, run, "native_pipeline_restore_completed",
                    archive_bytes=artifact.bytes, restored_size_bytes=restored_size,
                    duration_ms=restore_duration_ms, throughput_mib_s=run.restore_throughput_mib_s)
             db.commit()
+            restore_rate = run.restore_throughput_mib_s
         _stage_finish(db, run, stage_record, metrics={
             "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
-            "duration_ms": restore_duration_ms, "throughput_mib_s": run.restore_throughput_mib_s,
+            "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
         })
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            run.status = "completed"
+            run.stage = "restore_complete"
+            run.validation_status = "pending"
+            run.finished_at = datetime.now(UTC)
+            run.stage_finished_at = run.finished_at
+            run.heartbeat_at = run.finished_at
+            db.commit()
     except Exception as exc:
         logger.exception("Native migration run %s failed", run_id)
         _stage_fail(db, run_id, stage_record, exc)
