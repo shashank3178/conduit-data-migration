@@ -3,11 +3,9 @@
 import { useMemo, useState } from "react";
 import ExecutionPanel from "./execution-panel";
 import {
-  applyDestinationDDL,
   createMigrationPlan,
   loadPlanTables,
   loadProjectPlanningData,
-  previewDestinationDDL,
   regenerateMappingSuggestions,
   rediscoverDestination,
   saveColumnMappings,
@@ -61,7 +59,6 @@ export default function MigrationPlanningClient({
   const [tables, setTables] = useState<PlanTable[]>([]);
   const [activeTableId, setActiveTableId] = useState("");
   const [validation, setValidation] = useState<any>(null);
-  const [ddl, setDdl] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -79,7 +76,6 @@ export default function MigrationPlanningClient({
     setTables([]);
     setActiveTableId("");
     setValidation(null);
-    setDdl(null);
     setSourceId(data.connections.find((item: Connection) => item.role === "source")?.id ?? "");
     setDestinationId(data.connections.find((item: Connection) => item.role === "destination")?.id ?? "");
   }
@@ -101,7 +97,6 @@ export default function MigrationPlanningClient({
   async function openPlan(id: string) {
     setPlanId(id);
     setValidation(null);
-    setDdl(null);
     await run(() => loadPlanTables(projectId, id), (result: any) => {
       setTables(result);
       setActiveTableId(result[0]?.id ?? "");
@@ -143,8 +138,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables(result);
         setValidation(null);
-        setDdl(null);
-        setNotice("Table selection and destination names saved.");
+            setNotice("Table selection and destination names saved.");
       },
     );
   }
@@ -156,8 +150,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables(result);
         setValidation(null);
-        setDdl(null);
-        setNotice("Column mapping suggestions regenerated.");
+            setNotice("Column mapping suggestions regenerated.");
       },
     );
   }
@@ -181,8 +174,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables((current) => current.map((table) => table.id === activeTable.id ? { ...table, mappings: result } : table));
         setValidation(null);
-        setDdl(null);
-        setNotice("Column mappings saved.");
+            setNotice("Column mappings saved.");
       },
     );
   }
@@ -196,14 +188,6 @@ export default function MigrationPlanningClient({
     });
   }
 
-  async function preview() {
-    if (!planId) return;
-    await run(() => previewDestinationDDL(projectId, planId), (result: any) => {
-      setDdl(result);
-      setNotice("Destination DDL preview generated. Review every statement before applying.");
-    });
-  }
-
   async function rediscoverDestinationSchema() {
     if (!planId || !destinationId) return;
     await run(async () => {
@@ -212,21 +196,10 @@ export default function MigrationPlanningClient({
       setTables(refreshedTables);
       setActiveTableId((current) => refreshedTables.some((table:any) => table.id === current) ? current : (refreshedTables[0]?.id ?? ""));
       setValidation(null);
-      setDdl(null);
-      return result;
+        return result;
     }, () => setNotice("Destination rediscovered. The plan has been refreshed against the live database schema."));
   }
 
-  async function applyDDL() {
-    if (!planId) return;
-    if (!window.confirm("Apply the displayed CREATE SCHEMA / CREATE TABLE statements to the destination database? No rows will be transferred.")) return;
-    await run(() => applyDestinationDDL(projectId, planId), async (result: any) => {
-      setNotice(result.message);
-      setPlans((current) => current.map((plan) => plan.id === planId ? { ...plan, status: "schema_prepared" } : plan));
-      const nextTables = await loadPlanTables(projectId, planId);
-      setTables(nextTables);
-    });
-  }
 
   const sourceConnections = connections.filter((item) => item.role === "source");
   const destinationConnections = connections.filter((item) => item.role === "destination");
@@ -363,13 +336,6 @@ export default function MigrationPlanningClient({
                 <p className={validation.valid ? "font-semibold text-emerald-700" : "font-semibold text-red-700"}>{validation.valid ? "Plan is valid" : "Plan needs changes"}</p>
                 {validation.errors?.map((item: string) => <p key={item} className="mt-2 text-sm text-red-700">• {item}</p>)}
                 {validation.warnings?.map((item: string) => <p key={item} className="mt-2 text-sm text-amber-700">• {item}</p>)}
-              </div>
-            )}
-            {ddl && (
-              <div className="mt-4 space-y-3">
-                <div className="flex flex-wrap gap-4 text-sm text-slate-600"><span>{ddl.tables_to_create} tables to create</span><span>{ddl.schemas_to_create.length} schemas to create</span></div>
-                {ddl.warnings?.map((item: string) => <p key={item} className="text-sm text-amber-700">• {item}</p>)}
-                <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{ddl.statements.join("\n\n") || "-- No destination DDL is required."}</pre>
               </div>
             )}
             <p className="mt-4 text-xs text-amber-700">Native pg_dump/pg_restore migrates the complete source database and preserves source object names and definitions. Column mappings and destination DDL are not applied. Use a fresh, empty destination database. Preflight rejects existing user objects instead of overwriting them.</p>
