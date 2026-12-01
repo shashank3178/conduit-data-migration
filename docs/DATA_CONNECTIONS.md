@@ -10,7 +10,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 Keep it backed up in a secret manager. Losing/changing it prevents decrypting saved passwords.
 
 ## Metadata DB
-From repository root: docker compose up -d metadata-db. Use DATABASE_URL=postgresql+psycopg://conduit:conduit@localhost:5433/conduit_metadata, then from backend run alembic upgrade head.
+Configure DATABASE_URL to your existing metadata PostgreSQL server. pgAdmin is an administration client, not a database server. API and worker startup automatically apply Alembic migrations under a PostgreSQL advisory lock.
 
 ## API
 Auth0 bearer token and project ownership are required:

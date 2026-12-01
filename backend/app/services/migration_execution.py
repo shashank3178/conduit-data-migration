@@ -1,4 +1,8 @@
-"""Durable keyset-paginated PostgreSQL migration execution."""
+"""Retired row-copy executor retained for historical compatibility only.
+
+The active worker does not import or dispatch this module. New migration runs
+must use app.services.native_migration_pipeline (pg_dump/pg_restore).
+"""
 import logging
 import math
 import time

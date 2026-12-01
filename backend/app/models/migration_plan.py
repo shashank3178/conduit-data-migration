@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -45,7 +46,8 @@ class MigrationPlanTable(Base):
         UniqueConstraint("plan_id", "source_schema", "source_table", name="uq_plan_source_table"),
         Index("ix_migration_plan_tables_plan", "plan_id"),
     )
-
+    source_size_bytes = mapped_column(BigInteger, nullable=True)
+    
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     plan_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("migration_plans.id", ondelete="CASCADE"), nullable=False)
     source_table_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))

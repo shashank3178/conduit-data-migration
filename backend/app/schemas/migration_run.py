@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 RunStatus = Literal["queued", "running", "completed", "failed", "cancel_requested", "cancelled", "partially_failed"]
+PipelineVersion = Literal["pg_dump_restore_v1"]
 WriteStrategy = Literal["INSERT_ONLY", "UPSERT"]
 
 
@@ -12,6 +13,7 @@ class MigrationRunCreate(BaseModel):
     batch_size: int = Field(default=1000, ge=100, le=10000)
     write_strategy: WriteStrategy = "INSERT_ONLY"
     max_retries: int = Field(default=3, ge=0, le=10)
+    pipeline_version: PipelineVersion = "pg_dump_restore_v1"
 
 
 class MigrationRunTableResponse(BaseModel):
@@ -71,6 +73,19 @@ class MigrationRunResponse(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
+
+    pipeline_version: str = "pg_dump_restore_v1"
+    stage: str = "queued"
+    stage_attempt: int = 0
+    source_size_bytes: int = 0
+    archive_size_bytes: int = 0
+    restored_size_bytes: int = 0
+    dump_duration_ms: int = 0
+    restore_duration_ms: int = 0
+    dump_throughput_mib_s: float | None = None
+    restore_throughput_mib_s: float | None = None
+    artifact_id: uuid.UUID | None = None
+    worker_id: str | None = None
 
 class MigrationRunEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -39,6 +39,7 @@ class DiscoveredSchema(Base):
 class DiscoveredTable(Base):
     __tablename__ = "discovered_tables"
     __table_args__ = (UniqueConstraint("schema_id", "name", name="uq_discovered_table_name"),)
+    estimated_size_bytes = mapped_column(BigInteger, nullable=True)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     schema_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("discovered_schemas.id", ondelete="CASCADE"), nullable=False, index=True)

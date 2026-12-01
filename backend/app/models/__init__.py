@@ -6,6 +6,7 @@ from app.models.migration_metrics import (
     MigrationRunMetric,
     MigrationTableMetric,
 )
+from app.models.migration_pipeline import MigrationArtifact, MigrationRunStage
 from app.models.migration_plan import MigrationColumnMapping, MigrationPlan, MigrationPlanTable
 from app.models.migration_run import (
     MigrationRowError,
@@ -21,6 +22,7 @@ __all__ = [
     "DiscoveredSchema",
     "DiscoveredTable",
     "DiscoverySnapshot",
+    "MigrationArtifact",
     "MigrationBatchMetric",
     "MigrationColumnMapping",
     "MigrationDatabaseMetric",
@@ -30,6 +32,7 @@ __all__ = [
     "MigrationRun",
     "MigrationRunEvent",
     "MigrationRunMetric",
+    "MigrationRunStage",
     "MigrationRunTable",
     "MigrationTableMetric",
     "Project",

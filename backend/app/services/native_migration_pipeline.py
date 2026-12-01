@@ -1,0 +1,763 @@
+"""Durable pg_dump -> local/shared artifact -> pg_restore worker pipeline.
+
+This engine intentionally does not import or call the legacy row-copy executor.
+It reuses the existing authenticated plan and encrypted connection records.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import shlex
+import shutil
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+
+import psycopg
+from sqlalchemy.orm import Session
+
+from app.db.session import SessionLocal
+from app.models.connection import DatabaseConnection
+from app.models.migration_pipeline import MigrationArtifact, MigrationRunStage
+from app.models.migration_plan import MigrationPlan, MigrationPlanTable
+from app.models.migration_run import MigrationRun, MigrationRunEvent
+from app.services.connection_service import decrypt_password
+from app.services.postgres_archive import (
+    DumpOptions,
+    PostgreSQLTarget,
+    RestoreOptions,
+    build_pg_dump_args,
+    build_pg_restore_args,
+)
+from app.services.postgres_tools import (
+    PostgreSQLCredentials,
+    PostgreSQLToolCancelled,
+    run_postgres_tool,
+)
+
+logger = logging.getLogger(__name__)
+PIPELINE_VERSION = "pg_dump_restore_v1"
+
+
+def _event(db: Session, run: MigrationRun, event_type: str, **details) -> None:
+    db.add(MigrationRunEvent(run_id=run.id, event_type=event_type, details=details))
+
+
+def _credentials(record: DatabaseConnection) -> PostgreSQLCredentials:
+    return PostgreSQLCredentials(
+        host=record.host, port=record.port, database=record.database,
+        username=record.username, password=decrypt_password(record.password_encrypted),
+        sslmode=record.sslmode,
+    )
+
+
+def _target(record: DatabaseConnection) -> PostgreSQLTarget:
+    return PostgreSQLTarget(
+        host=record.host, port=record.port, database=record.database, username=record.username,
+    )
+
+
+def _artifact_root() -> Path:
+    configured = os.getenv("CONDUIT_ARTIFACT_ROOT")
+    root = Path(configured) if configured else Path(__file__).resolve().parents[2] / "storage" / "migration-artifacts"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
+    return root
+
+
+def _cancel_requested(run_id: uuid.UUID) -> bool:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        return run is None or run.status in {"cancel_requested", "cancelled"} or run.cancel_requested_at is not None
+
+
+def _assert_not_cancelled(run_id: uuid.UUID) -> None:
+    if _cancel_requested(run_id):
+        raise PostgreSQLToolCancelled("Migration run cancellation was requested.")
+
+
+def _stage_start(db: Session, run: MigrationRun, stage: str) -> MigrationRunStage:
+    run = db.get(MigrationRun, run.id)
+    now = datetime.now(UTC)
+    previous = db.query(MigrationRunStage).filter_by(run_id=run.id, stage=stage, status="running").all()
+    for item in previous:
+        item.status = "interrupted"
+        item.finished_at = now
+        item.error_code = "WORKER_INTERRUPTED"
+    attempt = (db.query(MigrationRunStage).filter_by(run_id=run.id, stage=stage).count() or 0) + 1
+    record = MigrationRunStage(
+        run_id=run.id, stage=stage, status="running", attempt=attempt,
+        started_at=now, heartbeat_at=now, metrics={},
+    )
+    db.add(record)
+    run.stage = stage
+    run.stage_attempt = attempt
+    run.stage_started_at = now
+    run.stage_finished_at = None
+    run.heartbeat_at = now
+    _event(db, run, "pipeline_stage_started", stage=stage, attempt=attempt)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def _stage_finish(db: Session, run: MigrationRun, stage_record: MigrationRunStage, *, metrics=None, exit_code=0) -> None:
+    run = db.get(MigrationRun, run.id)
+    now = datetime.now(UTC)
+    stage_record.status = "completed"
+    stage_record.finished_at = now
+    stage_record.heartbeat_at = now
+    stage_record.exit_code = exit_code
+    stage_record.metrics = metrics or {}
+    run.stage_finished_at = now
+    run.heartbeat_at = now
+    _event(db, run, "pipeline_stage_completed", stage=stage_record.stage, metrics=stage_record.metrics)
+    db.commit()
+
+
+def _start_stage(run_id: uuid.UUID, stage: str) -> MigrationRunStage:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        if run is None:
+            raise ValueError("Migration run no longer exists.")
+        return _stage_start(db, run, stage)
+
+
+def _finish_stage(run_id: uuid.UUID, stage_record: MigrationRunStage, *, metrics=None) -> None:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        stage = db.get(MigrationRunStage, stage_record.id)
+        if run is None or stage is None:
+            raise ValueError("Migration stage record disappeared before completion.")
+        _stage_finish(db, run, stage, metrics=metrics)
+
+
+def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: Exception) -> None:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        if run is None:
+            return
+        now = datetime.now(UTC)
+        if stage_record:
+            current = db.get(MigrationRunStage, stage_record.id)
+            if current and current.status == "running":
+                current.status = "cancelled" if isinstance(exc, PostgreSQLToolCancelled) else "failed"
+                current.finished_at = now
+                current.error_code = type(exc).__name__[:80]
+                current.error_message = getattr(exc, "stderr_tail", "")[-8000:] or str(exc)[:1200]
+                current.exit_code = getattr(exc, "exit_code", None)
+        if isinstance(exc, PostgreSQLToolCancelled) or run.status == "cancel_requested":
+            run.status = "cancelled"
+            run.stage = "cancelled"
+        else:
+            run.status = "failed"
+            run.stage = "failed"
+            run.error_message = f"{type(exc).__name__}: {str(exc)[:1000]}"
+        run.finished_at = now
+        run.stage_finished_at = now
+        run.heartbeat_at = now
+        _event(db, run, "pipeline_cancelled" if run.status == "cancelled" else "pipeline_failed",
+               stage=run.stage, error_type=type(exc).__name__)
+        db.commit()
+
+
+def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection) -> dict:
+    conflict_policy = os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower()
+    if conflict_policy not in {"fail", "replace"}:
+        raise ValueError(
+            "CONDUIT_RESTORE_CONFLICT_POLICY must be 'fail' or 'replace'. "
+            "Dependency-safe 'skip' is not implemented."
+        )
+    if source_record.id == destination_record.id:
+        raise ValueError("Source and destination connections must be different.")
+    if (
+        source_record.host == destination_record.host
+        and source_record.port == destination_record.port
+        and source_record.database == destination_record.database
+    ):
+        raise ValueError("Source and destination point to the same PostgreSQL database.")
+
+    with psycopg.connect(
+        host=source_record.host, port=source_record.port, dbname=source_record.database,
+        user=source_record.username, password=decrypt_password(source_record.password_encrypted),
+        sslmode=source_record.sslmode, connect_timeout=10, application_name="Conduit native preflight",
+    ) as source:
+        source_info = source.execute("""
+            SELECT current_setting('server_version_num')::int,
+                   current_setting('server_encoding'),
+                   (SELECT datcollate FROM pg_database WHERE datname=current_database()),
+                   pg_database_size(current_database())
+        """).fetchone()
+        unreadable_tables = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND CASE WHEN c.relkind IN ('r', 'p') THEN NOT has_table_privilege(c.oid, 'SELECT') ELSE false END
+        """).fetchone()[0])
+        unreadable_sequences = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'S'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND CASE WHEN c.relkind = 'S' THEN NOT has_sequence_privilege(c.oid, 'SELECT') ELSE false END
+        """).fetchone()[0])
+        foreign_tables = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'f'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        """).fetchone()[0])
+        source_extensions = dict(source.execute(
+            "SELECT extname, extversion FROM pg_extension ORDER BY extname"
+        ).fetchall())
+        source_capacity = source.execute("""
+            SELECT current_setting('max_connections')::int,
+                   (SELECT count(*)::int FROM pg_stat_activity),
+                   current_setting('superuser_reserved_connections')::int
+        """).fetchone()
+
+
+    with psycopg.connect(
+        host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
+        user=destination_record.username, password=decrypt_password(destination_record.password_encrypted),
+        sslmode=destination_record.sslmode, connect_timeout=10, application_name="Conduit native preflight",
+    ) as destination:
+        destination_info = destination.execute("""
+            SELECT current_setting('server_version_num')::int,
+                   current_setting('server_encoding'),
+                   (SELECT datcollate FROM pg_database WHERE datname=current_database()),
+                   pg_database_size(current_database()),
+                   (
+                     (SELECT count(*) FROM pg_class c
+                      JOIN pg_namespace n ON n.oid = c.relnamespace
+                      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+                        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                        AND n.nspname NOT LIKE 'pg_toast%'
+                        AND NOT EXISTS (
+                          SELECT 1 FROM pg_depend d
+                          WHERE d.classid = 'pg_class'::regclass
+                            AND d.objid = c.oid AND d.deptype = 'e'
+                        ))
+                     +
+                     (SELECT count(*) FROM pg_namespace n
+                      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+                        AND n.nspname NOT LIKE 'pg_toast%'
+                        AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extnamespace = n.oid))
+                     +
+                     (SELECT count(*) FROM pg_type t
+                      JOIN pg_namespace n ON n.oid = t.typnamespace
+                      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                        AND t.typtype IN ('c', 'd', 'e', 'r')
+                        AND NOT EXISTS (
+                          SELECT 1 FROM pg_depend d
+                          WHERE d.classid = 'pg_type'::regclass
+                            AND d.objid = t.oid AND d.deptype = 'e'
+                        ))
+                     +
+                     (SELECT count(*) FROM pg_proc p
+                      JOIN pg_namespace n ON n.oid = p.pronamespace
+                      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                        AND NOT EXISTS (
+                          SELECT 1 FROM pg_depend d
+                          WHERE d.classid = 'pg_proc'::regclass
+                            AND d.objid = p.oid AND d.deptype = 'e'
+                        ))
+                   )::bigint,
+                   has_database_privilege(current_user, current_database(), 'CREATE'),
+                   has_schema_privilege(current_user, 'public', 'CREATE')
+        """).fetchone()
+        installed_extensions = dict(destination.execute(
+            "SELECT extname, extversion FROM pg_extension ORDER BY extname"
+        ).fetchall())
+        target_is_superuser = bool(destination.execute(
+            "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
+        ).fetchone()[0])
+        extension_versions_query = (
+            "SELECT name, version, trusted FROM pg_available_extension_versions"
+            if destination_info[0] >= 130000
+            else "SELECT name, version, false AS trusted FROM pg_available_extension_versions"
+        )
+        available_extensions = {
+            (name, version): bool(trusted)
+            for name, version, trusted in destination.execute(extension_versions_query).fetchall()
+        }
+        destination_capacity = destination.execute("""
+            SELECT current_setting('max_connections')::int,
+                   (SELECT count(*)::int FROM pg_stat_activity),
+                   current_setting('superuser_reserved_connections')::int
+        """).fetchone()
+
+    if source_info[0] // 10000 != destination_info[0] // 10000:
+        raise ValueError("Source and destination PostgreSQL major versions must match for this initial native pipeline.")
+    if source_info[1] != destination_info[1]:
+        raise ValueError("Source and destination database encodings differ.")
+    if source_info[2] != destination_info[2]:
+        raise ValueError("Source and destination database collations differ.")
+    if unreadable_tables:
+        raise ValueError(f"Source role cannot SELECT from {unreadable_tables} regular table(s); pg_dump requires read access.")
+    if unreadable_sequences:
+        raise ValueError(f"Source role cannot SELECT from {unreadable_sequences} sequence(s); pg_dump requires sequence access.")
+    if foreign_tables:
+        raise ValueError(
+            f"Source database contains {foreign_tables} foreign table(s). Foreign table data is not included by default; "
+            "detach or separately migrate foreign data before using the native archive pipeline."
+        )
+    if not destination_info[5]:
+        raise ValueError("Destination role requires CREATE privilege on the target database.")
+    incompatible_extensions = []
+    for name, version in source_extensions.items():
+        installed_version = installed_extensions.get(name)
+        if installed_version and installed_version != version:
+            incompatible_extensions.append(f"{name} target={installed_version}, source={version}")
+        elif not installed_version:
+            trusted = available_extensions.get((name, version))
+            if trusted is None:
+                incompatible_extensions.append(f"{name} ({version}) package/version unavailable")
+            elif not trusted and not target_is_superuser:
+                incompatible_extensions.append(f"{name} ({version}) requires a superuser to install")
+    if incompatible_extensions:
+        raise ValueError(
+            "Destination extension prerequisites are not satisfied: "
+            + ", ".join(incompatible_extensions)
+        )
+    if not destination_info[6]:
+        raise ValueError("Destination role requires CREATE privilege on the public schema.")
+    return {
+        "source_server_version_num": source_info[0],
+        "destination_server_version_num": destination_info[0],
+        "source_encoding": source_info[1],
+        "destination_encoding": destination_info[1],
+        "source_collation": source_info[2],
+        "destination_collation": destination_info[2],
+        "source_size_bytes": int(source_info[3]),
+        "source_database_size_bytes": int(source_info[3]),
+        "destination_initial_size_bytes": int(destination_info[3]),
+        "destination_user_objects": int(destination_info[4]),
+        "source_tables_without_select": unreadable_tables,
+        "source_sequences_without_select": unreadable_sequences,
+        "source_foreign_tables": foreign_tables,
+        "source_extensions": source_extensions,
+        "destination_create_privilege": bool(destination_info[5]),
+        "destination_public_schema_create_privilege": bool(destination_info[6]),
+        "destination_is_superuser": target_is_superuser,
+        "source_connections_free": max(0, source_capacity[0] - source_capacity[1] - source_capacity[2]),
+        "destination_connections_free": max(0, destination_capacity[0] - destination_capacity[1] - destination_capacity[2]),
+    }
+
+
+def _archive_manifest(path: Path, cancel_check=None) -> tuple[int, str, dict]:
+    files = sorted(p for p in path.rglob("*") if p.is_file())
+    if not files:
+        raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
+
+    cancel_state = {"last_check": 0.0, "cancelled": False}
+    cancel_lock = threading.Lock()
+
+    def should_cancel() -> bool:
+        if not cancel_check:
+            return False
+        now = time.monotonic()
+        if now - cancel_state["last_check"] >= 5:
+            with cancel_lock:
+                now = time.monotonic()
+                if now - cancel_state["last_check"] >= 5:
+                    cancel_state["cancelled"] = bool(cancel_check())
+                    cancel_state["last_check"] = now
+        return cancel_state["cancelled"]
+
+    def hash_file(file_path: Path) -> tuple[str, int, str]:
+        if should_cancel():
+            raise PostgreSQLToolCancelled("Archive processing was cancelled.")
+        file_hash = hashlib.sha256()
+        size = 0
+        with file_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
+                size += len(chunk)
+                file_hash.update(chunk)
+                if should_cancel():
+                    raise PostgreSQLToolCancelled("Archive processing was cancelled.")
+        return file_path.relative_to(path).as_posix(), size, file_hash.hexdigest()
+
+    workers = max(1, min(16, int(os.getenv("CONDUIT_ARTIFACT_CHECKSUM_WORKERS", "4"))))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="conduit-artifact-hash") as pool:
+        hashed_files = list(pool.map(hash_file, files))
+
+    digest = hashlib.sha256()
+    total = 0
+    entries = []
+    for relative, size, file_checksum in hashed_files:
+        total += size
+        digest.update(relative.encode("utf-8"))
+        digest.update(bytes([0]))
+        digest.update(size.to_bytes(8, "big"))
+        digest.update(bytes.fromhex(file_checksum))
+        entries.append({"path": relative, "bytes": size, "sha256": file_checksum})
+
+    manifest = {"format": "directory", "files": entries, "file_count": len(entries), "bytes": total}
+    return total, digest.hexdigest(), manifest
+
+
+def _verify_artifact(path: Path, artifact: MigrationArtifact, cancel_check=None) -> None:
+    if not path.is_dir():
+        raise RuntimeError("Completed migration archive is missing from its configured artifact storage.")
+    actual_bytes, actual_checksum, _manifest = _archive_manifest(path, cancel_check=cancel_check)
+    if actual_bytes != artifact.bytes or actual_checksum != artifact.checksum_sha256:
+        raise RuntimeError("Migration archive integrity check failed; artifact size or SHA-256 checksum differs from its manifest.")
+
+
+
+
+def _build_restore_toc_list(
+    archive_path: Path,
+    destination_record: DatabaseConnection,
+    destination_credentials: PostgreSQLCredentials,
+    run_id: uuid.UUID,
+) -> Path:
+    """Exclude CREATE SCHEMA/EXTENSION entries already present at the target.
+
+    This lets pg_restore reuse common provider-created schemas (notably public)
+    and already-installed compatible extensions without touching their contents.
+    Other object-name collisions remain errors under the default fail policy.
+    """
+    listing = _run_tool(
+        "pg_restore", ["--list", str(archive_path)], destination_credentials, run_id
+    ).stdout
+    with psycopg.connect(
+        host=destination_record.host, port=destination_record.port,
+        dbname=destination_record.database, user=destination_record.username,
+        password=decrypt_password(destination_record.password_encrypted),
+        sslmode=destination_record.sslmode, connect_timeout=10,
+        application_name="Conduit restore conflict inspection",
+    ) as destination:
+        schemas = {
+            row[0] for row in destination.execute(
+                "SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'"
+            ).fetchall()
+        }
+        extensions = {
+            row[0] for row in destination.execute("SELECT extname FROM pg_extension").fetchall()
+        }
+    filtered = []
+    for line in listing.splitlines():
+        try:
+            fields = shlex.split(line)
+        except ValueError:
+            filtered.append(line)
+            continue
+        object_type_index = next(
+            (index for index, value in enumerate(fields) if value in {"SCHEMA", "EXTENSION"}),
+            None,
+        )
+        if object_type_index is not None and object_type_index + 2 < len(fields):
+            object_type = fields[object_type_index]
+            object_name = fields[object_type_index + 2]
+            if (object_type == "SCHEMA" and object_name in schemas) or (
+                object_type == "EXTENSION" and object_name in extensions
+            ):
+                continue
+        filtered.append(line)
+    toc_path = archive_path.parent / f"restore-{run_id}-toc.list"
+    toc_path.write_text("\\n".join(filtered) + "\\n", encoding="utf-8")
+    return toc_path
+
+
+def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
+    candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
+        MigrationPlanTable.source_schema, MigrationPlanTable.source_table
+    ).all()
+    regular_tables = [table for table in candidates if table.source_table_type == "table"]
+    selected = [table for table in regular_tables if table.selected]
+    if not regular_tables:
+        raise ValueError("Discovery did not find any regular source tables.")
+    if len(selected) != len(regular_tables):
+        raise ValueError(
+            "The native pg_dump/pg_restore pipeline migrates the complete database to preserve dependencies. "
+            f"Select all {len(regular_tables)} discovered regular tables; {len(selected)} are currently selected."
+        )
+    renamed = [
+        table for table in selected
+        if (table.source_schema, table.source_table) != (table.destination_schema, table.destination_table)
+    ]
+    if renamed:
+        names = ", ".join(f"{table.source_schema}.{table.source_table}" for table in renamed[:5])
+        raise ValueError("Native restore preserves source schema/table names; rename mappings are unsupported: " + names)
+    return selected
+
+
+def _client_major(version_output: str) -> int:
+    match = re.search(r"\b(\d+)(?:\.\d+)?", version_output)
+    if not match:
+        raise ValueError(f"Could not parse PostgreSQL client version: {version_output[:120]}")
+    return int(match.group(1))
+
+
+def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID):
+    timeout = int(os.getenv("CONDUIT_PG_TOOL_TIMEOUT_SECONDS", "86400"))
+    return run_postgres_tool(
+        tool, args, credentials, timeout_seconds=max(60, timeout),
+        cancel_check=lambda: _cancel_requested(run_id),
+    )
+
+
+def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
+    """Execute or resume a native pipeline run using its durable artifact checkpoint."""
+    stage_record = None
+    dump_jobs = max(1, min(32, int(os.getenv("CONDUIT_PG_DUMP_JOBS", "4"))))
+    restore_jobs = max(1, min(32, int(os.getenv("CONDUIT_PG_RESTORE_JOBS", "4"))))
+    try:
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            if not run or run.pipeline_version != PIPELINE_VERSION:
+                return
+            if run.status not in {"queued", "running"}:
+                return
+            plan = db.get(MigrationPlan, run.plan_id)
+            if not plan:
+                raise ValueError("Migration plan no longer exists.")
+            source_record = db.get(DatabaseConnection, plan.source_connection_id)
+            destination_record = db.get(DatabaseConnection, plan.destination_connection_id)
+            if not source_record or not destination_record:
+                raise ValueError("Source or destination connection no longer exists.")
+            _selected_tables(db, plan)
+            run.status = "running"
+            run.worker_id = worker_id or run.worker_id
+            run.started_at = run.started_at or datetime.now(UTC)
+            run.heartbeat_at = datetime.now(UTC)
+            run.error_message = None
+            _event(db, run, "native_pipeline_started", pipeline_version=PIPELINE_VERSION, worker_id=run.worker_id)
+            db.commit()
+            source_credentials = _credentials(source_record)
+            destination_credentials = _credentials(destination_record)
+            source_target = _target(source_record)
+            destination_target = _target(destination_record)
+            artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
+            root = _artifact_root()
+            run_dir = root / str(run.id)
+            archive_path = Path(artifact.storage_uri) if artifact else run_dir / "archive"
+            reuse_completed_artifact = bool(artifact and artifact.state == "completed" and archive_path.is_dir())
+            completed_restore = db.query(MigrationRunStage).filter_by(
+                run_id=run.id, stage="restore", status="completed"
+            ).order_by(MigrationRunStage.created_at.desc()).first()
+            if completed_restore:
+                # Worker died after persisting restore completion but before
+                # finalizing the parent run row.
+                run.status = "completed"
+                run.stage = "restore_complete"
+                run.validation_status = "pending"
+                run.finished_at = run.finished_at or datetime.now(UTC)
+                run.heartbeat_at = datetime.now(UTC)
+                db.commit()
+                return
+            running_stages = db.query(MigrationRunStage).filter_by(
+                run_id=run.id, status="running"
+            ).all()
+            for unfinished_stage in running_stages:
+                now = datetime.now(UTC)
+                if artifact and artifact.state == "completed" and unfinished_stage.stage == "artifact":
+                    unfinished_stage.status = "completed"
+                    unfinished_stage.finished_at = artifact.completed_at or now
+                    unfinished_stage.heartbeat_at = unfinished_stage.finished_at
+                    unfinished_stage.metrics = {
+                        "archive_bytes": artifact.bytes,
+                        "checksum_sha256": artifact.checksum_sha256,
+                        "file_count": (artifact.manifest or {}).get("file_count", 0),
+                        "recovered_after_worker_restart": True,
+                    }
+                else:
+                    unfinished_stage.status = "interrupted"
+                    unfinished_stage.finished_at = now
+                    unfinished_stage.heartbeat_at = now
+                    unfinished_stage.error_code = "WORKER_INTERRUPTED"
+            if running_stages:
+                db.commit()
+                if artifact is not None:
+                    db.refresh(artifact)
+            db.refresh(source_record)
+            db.refresh(destination_record)
+
+        # A completed immutable artifact is the durable checkpoint between dump and restore.
+        if not reuse_completed_artifact:
+            stage_record = _start_stage(run_id, "preflight")
+            dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
+            restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
+            preflight = _preflight(source_record, destination_record)
+            free_bytes = shutil.disk_usage(_artifact_root()).free
+            preflight["artifact_storage_free_bytes"] = free_bytes
+            if preflight["source_connections_free"] < dump_jobs + 1:
+                raise ValueError(
+                    f"Source has only {preflight['source_connections_free']} free connections; "
+                    f"parallel pg_dump requires at least {dump_jobs + 1}."
+                )
+            if preflight["destination_connections_free"] < restore_jobs:
+                raise ValueError(
+                    f"Destination has only {preflight['destination_connections_free']} free connections; "
+                    f"parallel pg_restore requires {restore_jobs}."
+                )
+            if free_bytes < preflight["source_size_bytes"]:
+                raise ValueError(
+                    "Artifact storage free space is smaller than the source database footprint; "
+                    "free space or configure CONDUIT_ARTIFACT_ROOT on a larger volume."
+                )
+            source_major = preflight["source_server_version_num"] // 10000
+            destination_major = preflight["destination_server_version_num"] // 10000
+            if _client_major(dump_client_version) != source_major:
+                raise ValueError("pg_dump client major version must match the source PostgreSQL server; install the matching client.")
+            if _client_major(restore_client_version) != destination_major:
+                raise ValueError("pg_restore client major version must match the destination PostgreSQL server; install the matching client.")
+            preflight["pg_dump_version"] = dump_client_version
+            preflight["pg_restore_version"] = restore_client_version
+            _finish_stage(run_id, stage_record, metrics=preflight)
+            with SessionLocal() as db:
+                current = db.get(MigrationRun, run_id)
+                current.source_size_bytes = preflight["source_size_bytes"]
+                db.commit()
+
+            stage_record = _start_stage(run_id, "dump")
+            run_dir.mkdir(parents=True, exist_ok=True)
+            if archive_path.exists():
+                shutil.rmtree(archive_path)
+            with SessionLocal() as db:
+                artifact = db.query(MigrationArtifact).filter_by(run_id=run_id).one_or_none()
+                if artifact is None:
+                    artifact = MigrationArtifact(
+                        run_id=run_id, storage_uri=str(archive_path), archive_format="directory",
+                        state="writing", bytes=0, manifest={}, cleanup_state="retained",
+                    )
+                    db.add(artifact)
+                else:
+                    artifact.storage_uri = str(archive_path)
+                    artifact.state = "writing"
+                    artifact.bytes = 0
+                    artifact.manifest = {}
+                    artifact.checksum_sha256 = None
+                    artifact.completed_at = None
+                db.commit()
+                db.refresh(artifact)
+                current = db.get(MigrationRun, run_id)
+                current.artifact_id = artifact.id
+                db.commit()
+            started = time.monotonic()
+            dump_options = DumpOptions(
+                archive_directory=archive_path,
+                jobs=dump_jobs,
+                compression=int(os.getenv("CONDUIT_PG_DUMP_COMPRESSION", "0")),
+            )
+            _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
+            dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
+            with SessionLocal() as db:
+                current = db.get(MigrationRun, run_id)
+                current.dump_duration_ms = dump_duration_ms
+                db.commit()
+            _finish_stage(run_id, stage_record, metrics={
+                "duration_ms": dump_duration_ms,
+                "parallel_jobs": dump_jobs,
+                "archive_format": "directory",
+            })
+
+            stage_record = _start_stage(run_id, "artifact")
+            archive_bytes, checksum, manifest = _archive_manifest(archive_path, cancel_check=lambda: _cancel_requested(run_id))
+            with SessionLocal() as db:
+                current = db.get(MigrationRun, run_id)
+                saved_artifact = db.query(MigrationArtifact).filter_by(run_id=run_id).one()
+                saved_artifact.state = "completed"
+                saved_artifact.bytes = archive_bytes
+                saved_artifact.checksum_sha256 = checksum
+                saved_artifact.manifest = manifest
+                saved_artifact.completed_at = datetime.now(UTC)
+                current.archive_size_bytes = archive_bytes
+                current.dump_throughput_mib_s = round((archive_bytes / 1048576) / (dump_duration_ms / 1000), 3)
+                current.stage = "artifact_complete"
+                _event(db, current, "dump_artifact_completed", artifact_id=str(saved_artifact.id),
+                       archive_bytes=archive_bytes, checksum_sha256=checksum, file_count=manifest["file_count"])
+                db.commit()
+                db.refresh(current)
+                db.refresh(saved_artifact)
+                run = current
+                artifact = saved_artifact
+            _finish_stage(run_id, stage_record, metrics={
+                "archive_bytes": archive_bytes,
+                "checksum_sha256": checksum,
+                "file_count": manifest["file_count"],
+                "throughput_mib_s": run.dump_throughput_mib_s,
+            })
+        else:
+            with SessionLocal() as db:
+                run = db.get(MigrationRun, run_id)
+                _event(db, run, "dump_artifact_reused", artifact_id=str(artifact.id),
+                       archive_bytes=artifact.bytes)
+                db.commit()
+
+        _assert_not_cancelled(run_id)
+        if reuse_completed_artifact:
+            stage_record = _start_stage(run_id, "artifact")
+            _verify_artifact(archive_path, artifact, cancel_check=lambda: _cancel_requested(run_id))
+            _finish_stage(run_id, stage_record, metrics={
+                "archive_bytes": artifact.bytes,
+                "checksum_sha256": artifact.checksum_sha256,
+                "file_count": (artifact.manifest or {}).get("file_count", 0),
+                "verified_on_resume": True,
+            })
+            stage_record = None
+        stage_record = _start_stage(run_id, "restore")
+        toc_path = _build_restore_toc_list(
+            archive_path, destination_record, destination_credentials, run_id
+        )
+        restore_options = RestoreOptions(
+            archive_directory=archive_path,
+            jobs=restore_jobs,
+            no_owner=True,
+            no_acl=True,
+            replace_objects=os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower() == "replace",
+            toc_list=toc_path,
+        )
+        started = time.monotonic()
+        try:
+            _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
+                      destination_credentials, run_id)
+        finally:
+            toc_path.unlink(missing_ok=True)
+        restore_duration_ms = max(1, round((time.monotonic() - started) * 1000))
+        _assert_not_cancelled(run_id)
+        with psycopg.connect(
+            host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
+            user=destination_record.username, password=decrypt_password(destination_record.password_encrypted),
+            sslmode=destination_record.sslmode, connect_timeout=10,
+        ) as destination:
+            restored_size = int(destination.execute("SELECT pg_database_size(current_database())").fetchone()[0])
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            run.restored_size_bytes = restored_size
+            run.restore_duration_ms = restore_duration_ms
+            run.restore_throughput_mib_s = round((artifact.bytes / 1048576) / (restore_duration_ms / 1000), 3)
+            run.heartbeat_at = datetime.now(UTC)
+            _event(db, run, "native_pipeline_restore_completed",
+                   archive_bytes=artifact.bytes, restored_size_bytes=restored_size,
+                   duration_ms=restore_duration_ms, throughput_mib_s=run.restore_throughput_mib_s)
+            db.commit()
+            restore_rate = run.restore_throughput_mib_s
+        _finish_stage(run_id, stage_record, metrics={
+            "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
+            "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
+        })
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            run.status = "completed"
+            run.stage = "restore_complete"
+            run.validation_status = "pending"
+            run.finished_at = datetime.now(UTC)
+            run.stage_finished_at = run.finished_at
+            run.heartbeat_at = run.finished_at
+            db.commit()
+    except Exception as exc:
+        logger.exception("Native migration run %s failed", run_id)
+        _stage_fail(run_id, stage_record, exc)

@@ -14,7 +14,8 @@ from app.models.migration_metrics import (
     MigrationRunMetric,
     MigrationTableMetric,
 )
-from app.models.migration_plan import MigrationColumnMapping, MigrationPlanTable
+from app.models.migration_pipeline import MigrationArtifact, MigrationRunStage
+from app.models.migration_plan import MigrationPlanTable
 from app.models.migration_run import (
     MigrationRowError,
     MigrationRun,
@@ -49,41 +50,23 @@ def start_run(
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     plan = get_plan(db, user, project_id, plan_id)
-    if plan.status not in {"ready", "schema_prepared"}:
-        raise HTTPException(status_code=409, detail="Validate the plan and prepare destination tables before starting execution.")
+    if plan.status != "ready":
+        raise HTTPException(status_code=409, detail="Validate the native migration plan before starting execution.")
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
     if not selected:
         raise HTTPException(status_code=422, detail="Select at least one source table.")
-    if any(not table.destination_exists for table in selected):
-        raise HTTPException(status_code=409, detail="Apply destination DDL before migrating rows.")
-    if payload.write_strategy == "UPSERT":
-        for table in selected:
-            pk = (table.source_primary_key or {}).get("constrained_columns") or []
-            included = {
-                row.source_column for row in db.query(MigrationColumnMapping).filter_by(
-                    plan_table_id=table.id, included=True
-                ).all()
-            }
-            if not pk or any(key not in included for key in pk):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"UPSERT requires every primary-key column to be included and mapped: {table.source_schema}.{table.source_table}.",
-                )
     run = MigrationRun(
         project_id=project_id, owner_id=user.id, plan_id=plan.id,
         batch_size=payload.batch_size, write_strategy=payload.write_strategy,
         max_retries=payload.max_retries, total_tables=len(selected), status="queued",
+        pipeline_version=payload.pipeline_version, stage="queued",
     )
     db.add(run)
     db.flush()
-    db.add(MigrationRunEvent(run_id=run.id, event_type="run_queued", details={"strategy": run.write_strategy, "batch_size": run.batch_size}))
-    for table in selected:
-        db.add(MigrationRunTable(
-            run_id=run.id, plan_table_id=table.id,
-            source_schema=table.source_schema, source_table=table.source_table,
-            destination_schema=table.destination_schema, destination_table=table.destination_table,
-            status="queued",
-        ))
+    db.add(MigrationRunEvent(
+        run_id=run.id, event_type="run_queued",
+        details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected)},
+    ))
     db.commit()
     db.refresh(run)
     return run
@@ -111,6 +94,69 @@ def get_run_errors(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
     _owned_run(db, user, project_id, plan_id, run_id)
     return db.query(MigrationRowError).filter_by(run_id=run_id).order_by(MigrationRowError.created_at).limit(5000).all()
 
+
+@router.get("/{run_id}/pipeline")
+def get_run_pipeline(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
+                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    run = _owned_run(db, user, project_id, plan_id, run_id)
+    stages = db.query(MigrationRunStage).filter_by(run_id=run.id).order_by(
+        MigrationRunStage.created_at.asc()
+    ).all()
+    artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
+    return {
+        "pipeline_version": run.pipeline_version,
+        "stage": run.stage,
+        "validation_status": run.validation_status,
+        "mismatch_rows": run.mismatch_rows,
+        "stage_attempt": run.stage_attempt,
+        "source_size_bytes": run.source_size_bytes,
+        "archive_size_bytes": run.archive_size_bytes,
+        "restored_size_bytes": run.restored_size_bytes,
+        "dump_duration_ms": run.dump_duration_ms,
+        "restore_duration_ms": run.restore_duration_ms,
+        "dump_throughput_mib_s": run.dump_throughput_mib_s,
+        "restore_throughput_mib_s": run.restore_throughput_mib_s,
+        "artifact": ({
+            "id": str(artifact.id),
+            "format": artifact.archive_format,
+            "state": artifact.state,
+            "bytes": artifact.bytes,
+            "checksum_sha256": artifact.checksum_sha256,
+            "manifest": artifact.manifest,
+            "completed_at": artifact.completed_at.isoformat() if artifact.completed_at else None,
+        } if artifact else None),
+        "stages": [{
+            "id": str(stage.id),
+            "stage": stage.stage,
+            "status": stage.status,
+            "attempt": stage.attempt,
+            "started_at": stage.started_at.isoformat() if stage.started_at else None,
+            "finished_at": stage.finished_at.isoformat() if stage.finished_at else None,
+            "heartbeat_at": stage.heartbeat_at.isoformat() if stage.heartbeat_at else None,
+            "exit_code": stage.exit_code,
+            "error_code": stage.error_code,
+            "error_message": stage.error_message,
+            "metrics": stage.metrics,
+        } for stage in stages],
+    }
+
+
+@router.get("/{run_id}/validation")
+def get_run_validation(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
+                       db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    run = _owned_run(db, user, project_id, plan_id, run_id)
+    event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_finished"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    failed_event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_failed"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    return {
+        "status": run.validation_status,
+        "mismatch_rows": run.mismatch_rows,
+        "report": event.details.get("validation") if event and isinstance(event.details, dict) else None,
+        "last_error": failed_event.details if run.validation_status == "error" and failed_event and isinstance(failed_event.details, dict) else None,
+    }
 
 @router.get("/{run_id}/events", response_model=list[MigrationRunEventResponse])
 def get_run_events(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -173,6 +219,8 @@ def get_run_report(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
     tables = db.query(MigrationRunTable).filter_by(run_id=run.id).order_by(MigrationRunTable.source_schema, MigrationRunTable.source_table).all()
     errors = db.query(MigrationRowError).filter_by(run_id=run.id).order_by(MigrationRowError.created_at).limit(5000).all()
     events = db.query(MigrationRunEvent).filter_by(run_id=run.id).order_by(MigrationRunEvent.created_at).limit(10000).all()
+    pipeline_stages = db.query(MigrationRunStage).filter_by(run_id=run.id).order_by(MigrationRunStage.created_at).all()
+    pipeline_artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
     validation_events = db.query(MigrationRunEvent).filter_by(
         run_id=run.id, event_type="validation_finished"
     ).all()
@@ -185,13 +233,43 @@ def get_run_report(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
     }
     return {
         "run": {
-            "id": str(run.id), "status": run.status, "write_strategy": run.write_strategy,
-            "batch_size": run.batch_size, "total_rows": run.total_rows,
+            "id": str(run.id), "status": run.status, "pipeline_version": run.pipeline_version,
+            "stage": run.stage, "source_size_bytes": run.source_size_bytes,
+            "archive_size_bytes": run.archive_size_bytes, "restored_size_bytes": run.restored_size_bytes,
+            "dump_duration_ms": run.dump_duration_ms, "restore_duration_ms": run.restore_duration_ms,
+            "dump_throughput_mib_s": run.dump_throughput_mib_s,
+            "restore_throughput_mib_s": run.restore_throughput_mib_s,
+            "write_strategy": run.write_strategy, "batch_size": run.batch_size, "total_rows": run.total_rows,
             "inserted_rows": run.inserted_rows, "updated_rows": run.updated_rows,
             "skipped_rows": run.skipped_rows, "failed_rows": run.failed_rows,
             "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        },
+        "pipeline": {
+            "pipeline_version": run.pipeline_version,
+            "stage": run.stage,
+            "source_size_bytes": run.source_size_bytes,
+            "archive_size_bytes": run.archive_size_bytes,
+            "restored_size_bytes": run.restored_size_bytes,
+            "dump_duration_ms": run.dump_duration_ms,
+            "restore_duration_ms": run.restore_duration_ms,
+            "dump_throughput_mib_s": run.dump_throughput_mib_s,
+            "restore_throughput_mib_s": run.restore_throughput_mib_s,
+            "artifact": ({
+                "format": pipeline_artifact.archive_format,
+                "state": pipeline_artifact.state,
+                "bytes": pipeline_artifact.bytes,
+                "checksum_sha256": pipeline_artifact.checksum_sha256,
+                "manifest": pipeline_artifact.manifest,
+            } if pipeline_artifact else None),
+            "stages": [{
+                "stage": stage.stage, "status": stage.status, "attempt": stage.attempt,
+                "started_at": stage.started_at.isoformat() if stage.started_at else None,
+                "finished_at": stage.finished_at.isoformat() if stage.finished_at else None,
+                "exit_code": stage.exit_code, "error_code": stage.error_code,
+                "error_message": stage.error_message, "metrics": stage.metrics,
+            } for stage in pipeline_stages],
         },
         "tables": [{
             "source": f"{t.source_schema}.{t.source_table}",
@@ -225,15 +303,33 @@ def download_run_report_csv(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: u
         "record_type", "source", "destination", "status", "total_rows",
         "inserted_rows", "updated_rows", "skipped_rows", "failed_rows",
         "validation_status", "mismatch_rows", "validation_details",
+        "pipeline_version", "stage", "source_size_bytes", "archive_size_bytes",
+        "restored_size_bytes", "dump_duration_ms", "restore_duration_ms",
+        "dump_throughput_mib_s", "restore_throughput_mib_s",
         "source_key", "error_type", "error_message",
     ])
     writer.writeheader()
     writer.writerow({
-        "record_type": "run", "status": run.status, "total_rows": run.total_rows,
+        "record_type": "run", "status": run.status, "pipeline_version": run.pipeline_version,
+        "stage": run.stage, "source_size_bytes": run.source_size_bytes,
+        "archive_size_bytes": run.archive_size_bytes, "restored_size_bytes": run.restored_size_bytes,
+        "dump_duration_ms": run.dump_duration_ms, "restore_duration_ms": run.restore_duration_ms,
+        "dump_throughput_mib_s": run.dump_throughput_mib_s,
+        "restore_throughput_mib_s": run.restore_throughput_mib_s,
+        "total_rows": run.total_rows,
         "inserted_rows": run.inserted_rows, "updated_rows": run.updated_rows,
         "skipped_rows": run.skipped_rows, "failed_rows": run.failed_rows,
         "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
     })
+    latest_validation = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_finished"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    if latest_validation and isinstance(latest_validation.details, dict):
+        writer.writerow({
+            "record_type": "validation",
+            "validation_status": run.validation_status,
+            "validation_details": json.dumps(latest_validation.details.get("validation")),
+        })
     tables = db.query(MigrationRunTable).filter_by(run_id=run.id).order_by(MigrationRunTable.source_schema, MigrationRunTable.source_table).all()
     validation_events = db.query(MigrationRunEvent).filter_by(
         run_id=run.id, event_type="validation_finished"
@@ -273,10 +369,11 @@ def download_run_report_csv(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: u
 def resume_run(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     run = _owned_run(db, user, project_id, plan_id, run_id)
     if run.status not in {"failed", "cancelled"}:
-        raise HTTPException(status_code=409, detail="Only failed or cancelled runs can be resumed. Row-level failures remain quarantined; start a new run after correcting them.")
+        raise HTTPException(status_code=409, detail="Only failed or cancelled runs can be resumed. The native pipeline reuses a completed dump artifact when one is available.")
     run.status = "queued"
     run.finished_at = None
     run.error_message = None
+    run.cancel_requested_at = None
     for table in db.query(MigrationRunTable).filter_by(run_id=run.id).all():
         if table.status != "completed":
             table.status = "queued"
@@ -330,6 +427,7 @@ def cancel_run(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db:
         run.finished_at = datetime.now(UTC)
     elif run.status == "running":
         run.status = "cancel_requested"
+        run.cancel_requested_at = datetime.now(UTC)
     db.commit()
     db.refresh(run)
     return run

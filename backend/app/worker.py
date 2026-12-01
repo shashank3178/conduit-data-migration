@@ -8,9 +8,16 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
+from app.db.migrations import ensure_database_schema
 from app.db.session import SessionLocal
+from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
-from app.services.migration_execution import claim_next_run, execute_run, recover_stale_runs
+from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
+from app.services.native_migration_pipeline import PIPELINE_VERSION, execute_native_run
+from app.services.native_migration_validation import (
+    execute_native_validation,
+    process_pending_validations,
+)
 
 _shutdown = False
 
@@ -27,7 +34,11 @@ def _heartbeat(run_id, worker_id, stop_event):
             run = db.get(MigrationRun, run_id)
             if run is None or run.status != "running" or run.worker_id != worker_id:
                 return
-            run.heartbeat_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            run.heartbeat_at = now
+            stage = db.query(MigrationRunStage).filter_by(run_id=run_id, status="running").order_by(MigrationRunStage.created_at.desc()).first()
+            if stage:
+                stage.heartbeat_at = now
             db.commit()
 
 
@@ -39,13 +50,27 @@ def _execute_claimed(run_id, worker_id):
     )
     heartbeat.start()
     try:
-        execute_run(run_id, worker_id=worker_id)
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            pipeline_version = run.pipeline_version if run else None
+        if pipeline_version == PIPELINE_VERSION:
+            execute_native_run(run_id, worker_id=worker_id)
+            # Validation is an independent post-restore stage. It does not
+            # change the restore outcome, but it must finish before reporting
+            # the run as fully validated.
+            execute_native_validation(run_id, worker_id=worker_id)
+        else:
+            # The old row-copy engine is no longer an execution option. Existing
+            # historical runs remain queryable, but queued legacy jobs must be
+            # recreated as native archive runs.
+            fail_retired_legacy_run(run_id)
     finally:
         stop_event.set()
         heartbeat.join(timeout=2)
 
 
 def main():
+    ensure_database_schema()
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
     worker_id = os.getenv("CONDUIT_WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -53,9 +78,10 @@ def main():
     stale_seconds = max(60, int(os.getenv("CONDUIT_WORKER_STALE_SECONDS", "1800")))
     concurrency = max(1, min(32, int(os.getenv("CONDUIT_WORKER_CONCURRENCY", "1"))))
     last_recovery = 0.0
+    last_validation_scan = 0.0
 
-    # Every run owns independent source/destination connections and a metadata
-    # Session. PostgreSQL SKIP LOCKED coordinates this pool with other workers.
+    # Every run owns independent PostgreSQL client processes and short-lived
+    # metadata sessions. SKIP LOCKED coordinates this pool with other workers.
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="conduit-run") as pool:
         active = set()
         while not _shutdown:
@@ -73,6 +99,10 @@ def main():
                 recover_stale_runs(stale_after_seconds=stale_seconds)
                 last_recovery = now
 
+            if now - last_validation_scan >= 30 and len(active) < concurrency and not _shutdown:
+                active.add(pool.submit(process_pending_validations, 1, worker_id))
+                last_validation_scan = now
+
             while len(active) < concurrency and not _shutdown:
                 run_id = claim_next_run(worker_id=worker_id)
                 if run_id is None:
@@ -84,8 +114,9 @@ def main():
             else:
                 time.sleep(poll_seconds)
 
-        # Let in-flight batches finish their current destination transaction
-        # and persist the next checkpoint before process shutdown completes.
+        # Allow in-flight native stages to finish during graceful shutdown.
+        # If the process is forcibly stopped, the stale lease is recovered and
+        # the next worker resumes from the durable archive/stage checkpoint.
         for future in active:
             future.result()
 

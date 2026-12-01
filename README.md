@@ -1,16 +1,17 @@
-# CONDUIT — Enterprise Data Migration Platform
+# Conduit — PostgreSQL Data Migration Platform
 
-CONDUIT is a PostgreSQL-to-PostgreSQL migration workbench using Next.js 15, React 19, Tailwind, FastAPI, SQLAlchemy, Psycopg 3, and PostgreSQL. Its workflow is **data connections → discovery → migration planning → destination schema preparation → batch execution**.
+CONDUIT is a PostgreSQL-to-PostgreSQL migration workbench using Next.js 15, React 19, Tailwind, FastAPI, SQLAlchemy, Psycopg 3, and PostgreSQL. Its workflow is **projects → database connections → discovery → migration planning → preflight → pg_dump → durable archive → pg_restore → validation**.
 
-> Implemented: authenticated projects, Fernet-encrypted database credentials, catalog discovery, table/column mapping, plan validation, safe DDL, batch data transfer, run telemetry, and cooperative cancellation. Migration execution is queued in metadata PostgreSQL and processed by a separately operated worker. Phase 6 adds INSERT_ONLY/UPSERT, primary-key keyset checkpoints, retry, row-error quarantine, exact streaming reconciliation, and execution event history.
+> Implemented: authenticated projects, Fernet-encrypted connections, catalog discovery, migration planning, and a durable PostgreSQL-native pg_dump/pg_restore worker pipeline. Native runs persist stage attempts, heartbeats, checksummed directory archives, dump/restore metrics, and failure diagnostics in metadata PostgreSQL. Historical row-copy records remain readable, but queued legacy jobs are marked failed with an explicit retirement message; all newly created runs use the native archive pipeline.
 
 ## Architecture
 
 ~~~text
 Browser (Next.js) → Auth0 session/server actions → FastAPI /api/v1 (JWT RS256/JWKS)
-                                                 ├─ Metadata PostgreSQL
-                                                 ├─ Source PostgreSQL (read/extract)
-                                                 └─ Destination PostgreSQL (DDL + batch insert)
+                                                 ├─ Metadata PostgreSQL (plans, runs, stages, artifacts)
+                                                 ├─ Source PostgreSQL → pg_dump (directory archive)
+                                                 ├─ Shared artifact storage (checksum + manifest)
+                                                 └─ Destination PostgreSQL ← pg_restore (parallel jobs)
 ~~~
 
 | Service | Local address |
@@ -18,35 +19,38 @@ Browser (Next.js) → Auth0 session/server actions → FastAPI /api/v1 (JWT RS25
 | Frontend | http://localhost:3000 |
 | Backend | http://localhost:8000 |
 | Swagger | http://localhost:8000/docs |
-| Metadata DB | localhost:5433 |
-| Sample source DB | localhost:5434 |
-| Sample destination DB | localhost:5435 |
+| Metadata DB | Configured PostgreSQL endpoint |
+| Source DB | Configured PostgreSQL endpoint (e.g. Neon or Supabase) |
+| Destination DB | Configured PostgreSQL endpoint (e.g. Neon or Supabase) |
 
-## How the migration works (implementation)
+## How the migration works (native PostgreSQL pipeline)
 
-1. **Connections:** backend/app/services/connection_service.py encrypts passwords with Fernet before persistence. Passwords/ciphertext aren't returned by API response schemas.
-2. **Discovery:** backend/app/services/discovery_service.py uses SQLAlchemy Inspector and PostgreSQL catalog queries; stores schemas, relations, columns, PK/FK, constraints, indexes, comments, and estimated row counts as metadata snapshots. It never transfers rows.
-3. **Plan:** backend/app/services/migration_plan_service.py:create_plan() reads completed snapshots, pairs destination tables by exact schema+table name, creates plan table candidates and per-column mappings.
-4. **Column mapping:** _suggest_column_mappings() uses exact column-name matches for existing target tables; unmatched source columns are excluded/unmapped. New target tables get same-name/same-type suggestions. This is deterministic rules + manual overrides, not AI/fuzzy mapping.
-5. **Type checks:** backend/app/services/migration_ddl.py:types_compatible() supports normalized type equality and conservative widening (integer/floating ranks and VARCHAR length). It does not guess arbitrary casts.
-6. **DDL:** build_ddl() quotes identifiers and restricts types to an allow-list. Applying DDL creates missing schemas/tables only; it does not drop, truncate, or alter existing tables.
-7. **Execution:** backend/app/services/migration_execution.py uses primary-key keyset pagination, parameterized multi-row inserts, INSERT_ONLY conflict skipping, and UPSERT updates for changed non-key columns. Source primary keys must be mapped; UPSERT also requires a matching destination unique/primary-key constraint.
-8. **Durable jobs:** API requests enqueue MigrationRun records. One or more separate worker processes claim jobs with PostgreSQL FOR UPDATE SKIP LOCKED. Batch checkpoints and worker heartbeats are stored in metadata PostgreSQL.
-9. **Accounting and validation:** per-run/per-table inserted, updated, skipped, failed and mismatch counters are persisted. Row-level write failures are quarantined; mapped values are compared in a streaming primary-key merge after transfer. Run events record queue, worker, batch and validation activity.
+1. **Authentication and project scope:** existing Auth0 RS256/JWKS validation, project ownership checks, and encrypted connection records are retained unchanged.
+2. **Discovery and planning:** existing catalog discovery supplies source table candidates, relation sizes, and metadata. Plans require all discovered regular source tables to be selected. The archive covers the complete database, including functions, types, sequences, views, extension declarations and other dependencies. Native restore preserves source schema/table names and column definitions; the legacy column-mapping editor is informational and is not applied.
+3. **Preflight:** worker checks source/destination reachability, PostgreSQL major-version compatibility, encoding and collation compatibility, and destination restore prerequisites. Existing schemas (including provider-created public schemas) and already-installed extensions are reused. Unrelated destination objects are retained. Same-name table/view/type/function conflicts fail during restore by default; the engine does not silently overwrite them.
+4. **Dump:** worker executes parallel `pg_dump --format=directory --jobs=N` for the complete database. The plan's regular-table selection is a coverage check, not a subset filter; complete dumps preserve functions, types, sequences, views, extensions, and other dependencies. Credentials are passed through a short-lived private pgpass file, never command-line arguments. PostgreSQL's parallel dump workers use a consistent exported snapshot.
+5. **Artifact:** the directory archive is stored beneath `CONDUIT_ARTIFACT_ROOT/<run-id>/archive`. Metadata PostgreSQL stores its URI, byte size, SHA-256 checksum, file manifest, and lifecycle state. A completed artifact is reused after restore failure; workers must share the configured artifact directory.
+6. **Restore:** worker executes `pg_restore --format=directory --jobs=N --exit-on-error`. First attempts do not use destructive flags. The restore TOC omits CREATE SCHEMA/EXTENSION entries when those schemas/extensions already exist. Other same-name object conflicts fail by default. Destructive replacement is only enabled through an explicit conflict policy; retries never implicitly authorize destructive cleanup.
+7. **Durable state and recovery:** each run has persisted preflight/dump/restore stage records, attempt counters, start/finish/heartbeat timestamps, exit codes, metrics and bounded error output. Worker leases are coordinated using metadata PostgreSQL `FOR UPDATE SKIP LOCKED`. Expired workers are requeued; a completed dump is not repeated.
+8. **Cancellation:** cancellation is recorded in metadata PostgreSQL and the worker terminates the PostgreSQL CLI process group. The run is marked cancelled only after the subprocess exits.
+9. **Metrics:** source selected relation footprint, archive bytes, restored database size, dump/restore durations and archive MiB/s are recorded separately. Physical relation bytes and logical archive bytes are different measurements and must not be interpreted as equal.
+10. **Validation:** an independent post-restore stage compares database objects, table data fingerprints and sequence state, producing a durable validation report.
 
-## Local setup (Windows PowerShell)
+The native pipeline is PostgreSQL-to-PostgreSQL logical archive migration. It is not CDC/continuous replication and does not provide zero-downtime cutover. The archive contains PostgreSQL extension declarations, not extension binaries; install compatible extension packages on the destination server before production runs.
+## Setup (Windows PowerShell)
 
-Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, Docker Desktop/Compose, and an Auth0 application/API.
+Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, reachable metadata/source/destination PostgreSQL endpoints, compatible PostgreSQL client tools, and an Auth0 application/API. Docker is not required.
 
 ### 1. Clone and configure
 ~~~powershell
 git clone https://github.com/shashank3178/conduit-data-migration.git
 cd conduit-data-migration
-Copy-Item backend/.env.example backend/.env
-Copy-Item frontend/.env.local.example frontend/.env.local
+git checkout redesign/pgdump-restore-pipeline
+New-Item -ItemType File backend/.env -Force
+New-Item -ItemType File frontend/.env.local -Force
 ~~~
 Edit backend/.env:
-- DATABASE_URL=postgresql+psycopg://conduit:conduit@localhost:5433/conduit_metadata
+- DATABASE_URL=postgresql+psycopg://<metadata-user>:<password>@<metadata-host>:5432/<metadata-db>
 - AUTH0_DOMAIN (tenant domain without scheme)
 - AUTH0_ISSUER (exact issuer URL including trailing slash)
 - AUTH0_AUDIENCE=https://api.conduit.local
@@ -58,29 +62,21 @@ cd backend
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 cd ..
 ~~~
-Edit frontend/.env.local with your Auth0 client ID/secret and a new random AUTH0_SECRET. Never commit real secrets.
+Configure frontend/.env.local with the Auth0 environment variables consumed by the Next.js authentication configuration (client ID, client secret, issuer/domain, audience and AUTH0_SECRET). Never commit real secrets.
 
-### 2. Start PostgreSQL
-From repo root:
-~~~powershell
-docker compose up -d metadata-db
-docker compose -f docker-compose.databases.yml up -d
-docker compose ps
-~~~
-Ports: metadata 5433, source 5434, destination 5435. Source seed is database-seed/source/01-init.sql (first volume initialization).
+### 2. Configure PostgreSQL endpoints
 
-### 3. Install backend and migrate metadata schema
+Use your existing metadata PostgreSQL server (managed through pgAdmin if desired), and register source/destination endpoints such as Neon and Supabase in the application. pgAdmin is a database client, not the database server. Use provider-required SSL settings.
+
+### 3. Install backend
 ~~~powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-alembic upgrade head
-alembic current
-alembic heads
 ~~~
-Expected revision: **f6a1b2c3d4e5**.
+Alembic upgrades run automatically when the API or worker starts. A PostgreSQL advisory lock serializes concurrent startup upgrades; a migration failure prevents that process from starting. You do not need to run `alembic upgrade head` after pulling updates.
 
 ### 4. Install frontend
 In another terminal:
@@ -114,21 +110,18 @@ npm run dev
 
 Visit http://localhost:3000 and sign in with Auth0. Open Dashboard → Migration planning. Swagger: http://localhost:8000/docs.
 
-## Test a sample migration
+## Run a migration
 
-1. Create a project.
-2. Source connection: localhost:5434, database source_db, user source_user, password source_pass_123.
-3. Destination connection: localhost:5435, database destination_db, user destination_user, password destination_pass_123.
-4. Test connections and run discovery on both.
-5. Create plan; select regular tables; review/edit mappings; save and validate.
-6. Preview destination DDL and apply it.
-7. Start migration, choose batch size, refresh status, inspect per-table progress.
-8. Verify destination using SQL client:
-~~~sql
-SELECT COUNT(*) FROM public.customers;
-SELECT * FROM public.customers LIMIT 10;
-~~~
-Use actual selected table/schema names. Sample credentials are local Docker-only.
+1. Sign in and create a project.
+2. Register the source PostgreSQL connection and destination PostgreSQL connection. Use each provider's connection URI/host, database, username, password and SSL requirements.
+3. Test both connections and run discovery.
+4. Create and validate a migration plan.
+5. Confirm the source database is the intended migration scope. The native archive workflow migrates the complete database; selecting all discovered regular tables is a coverage check.
+6. Review the destination conflict policy. Unrelated existing destination objects are retained. Same-name object conflicts fail by default. Explicit `replace` mode is destructive and must only be used after a backup. Dependency-safe `skip` mode is not currently available.
+7. Start the migration and monitor preflight, dump, artifact, restore and validation stages.
+8. Review the validation report before directing application traffic to the destination.
+
+Use dedicated non-production databases when first testing a provider connection. Do not use production databases for integration tests or destructive replacement experiments.
 
 ## API/authentication
 
@@ -140,7 +133,7 @@ Protected APIs use Auth0 access tokens for audience https://api.conduit.local. F
 - /projects/{project_id}/migration-plans (plan, selection, mapping, validation, DDL)
 - /projects/{project_id}/migration-plans/{plan_id}/runs (queue/list/status/table progress/cancel/resume)
 - /projects/{project_id}/migration-plans/{plan_id}/runs/{run_id}/errors (row-level rejects) and /retry-errors (retry quarantined rows)
-- /projects/{project_id}/migration-plans/{plan_id}/runs/{run_id}/events (audit/telemetry)
+- /projects/{project_id}/migration-plans/{plan_id}/runs/{run_id}/events (audit/telemetry) and /pipeline (native stages/artifact manifest)
 - /projects/{project_id}/migration-plans/{plan_id}/runs/{run_id}/report and /report.csv (JSON/CSV exports)
 
 Swagger Authorize: Bearer <access-token>. Do not paste real tokens into chat, source, commits, or logs.
@@ -155,8 +148,10 @@ Swagger Authorize: Bearer <access-token>. Do not paste real tokens into chat, so
 | Catalog discovery | backend/app/services/discovery_service.py |
 | Plan/mapping/validation | backend/app/services/migration_plan_service.py |
 | Type allow-list and DDL | backend/app/services/migration_ddl.py |
-| Batch execution, UPSERT and reconciliation | backend/app/services/migration_execution.py |
-| Durable worker | backend/app/worker.py |
+| Native dump / artifact / restore pipeline | backend/app/services/native_migration_pipeline.py; postgres_tools.py; postgres_archive.py |
+| Durable queue lease / recovery | backend/app/services/migration_queue.py |
+| Durable worker dispatch and stage heartbeat | backend/app/worker.py |
+| Native pipeline state models / Alembic revision | backend/app/models/migration_pipeline.py; backend/migrations/versions/a9b7c4d2e610_native_dump_restore_pipeline.py |
 | Run/checkpoint/error/event models | backend/app/models/migration_run.py; backend/migrations/versions/f6a1b2c3d4e5_phase6_reliability.py |
 | Plan/run APIs | backend/app/api/routes/migration_plans.py; migration_runs.py |
 | Run models/revision | backend/app/models/migration_run.py; backend/migrations/versions/c81f3a9d2e40_add_migration_execution.py |
@@ -168,7 +163,6 @@ From backend/:
 ~~~powershell
 ruff check app tests
 pytest -q
-alembic upgrade head
 alembic current
 alembic heads
 ~~~
@@ -183,24 +177,29 @@ Automated backend tests cover discovery serialization, DDL generation, checkpoin
 ## Safety and limitations
 
 - A worker crash after a destination commit but before metadata checkpoint commit can replay the last batch. INSERT_ONLY and UPSERT are idempotent for the configured conflict key, but cross-database atomic commits are not provided; aggregate counters after an ambiguous crash need reconciliation.
-- Keyset checkpointing currently requires a mapped primary key and supported scalar key types. Tables without primary keys are rejected rather than migrated with unsafe OFFSET pagination.
+- Native archive migration does not require primary keys. The historical row-copy executor still requires a mapped primary key for checkpointing.
 - UPSERT is source-authoritative and requires a matching destination unique/primary-key constraint. It does not synchronize deletes or resolve concurrent writes from two authoritative systems.
 - Transient connection failures are retried; row-level constraint/conversion failures are quarantined. Correct the underlying issue and start a new idempotent run to retry rejected rows.
 - Validation compares mapped columns and keys exactly. It is streaming, but a full table scan can add substantial runtime and database load.
 - Foreign-key dependency scheduling, delete synchronization, schema alteration, and cross-database distributed transactions remain outside this implementation.
-- Existing destination tables are never dropped/truncated/altered; ensure compatible shape.
+- The native pipeline preserves source schema/table names and does not support destination table/column renaming or heterogeneous type transformations. Existing unrelated destination objects are retained; existing schemas and installed extensions are reused; other same-name conflicts fail by default. Destructive replacement must be explicitly enabled. Do not pre-create destination tables.
 - Back up data, use least privilege and SSL for remote databases, and never log secrets or sensitive row payloads.
 
 ## Step guides
-- [Data connections](backend/DATA_CONNECTIONS.md)
-- [Data discovery](backend/DATA_DISCOVERY.md)
-- [Migration planning](backend/MIGRATION_PLANNING.md)
-- [Migration execution](backend/MIGRATION_EXECUTION.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Data connections](docs/DATA_CONNECTIONS.md)
+- [Data discovery](docs/DATA_DISCOVERY.md)
+- [Migration planning](docs/MIGRATION_PLANNING.md)
+- [Migration execution](docs/MIGRATION_EXECUTION.md)
 
 Documentation uses product step/domain names rather than historical phase numbers.
 
 
-### Migration throughput and size metrics
+### Native pipeline configuration
+
+Install PostgreSQL client binaries matching the source/target server major version on every worker and ensure `pg_dump` and `pg_restore` are on PATH. On Windows, set `CONDUIT_PG_BIN_DIR` to the PostgreSQL `bin` directory. Set `CONDUIT_ARTIFACT_ROOT` to a persistent directory shared by all workers (for example, a mounted volume); the default is `backend/storage/migration-artifacts` and is suitable only for a single-host development setup. Tune `CONDUIT_PG_DUMP_JOBS` and `CONDUIT_PG_RESTORE_JOBS` independently (defaults: 4; maximum: 32). `CONDUIT_PG_DUMP_COMPRESSION` defaults to 0 for throughput and accepts 0–9; increase it when artifact storage or network transfer is the bottleneck. Configure `CONDUIT_PG_TOOL_TIMEOUT_SECONDS` (default 86400) and `CONDUIT_ARTIFACT_CHECKSUM_WORKERS` (default 4, maximum 16). Artifact checksums are computed concurrently after dump completion and verified before a resumed restore. Ensure artifact storage has capacity for the full compressed/logical archive plus working space.
+
+### Native migration throughput and size metrics
 
 - Per-table and database footprint use PostgreSQL `pg_total_relation_size`; table size includes indexes and TOAST storage and is a storage estimate, not exact transfer bytes.
 - Per-batch `logical_bytes` is the UTF-8 JSON-serialized size of the fetched row payload. It is a repeatable application-level estimate, not TCP/TLS wire-byte accounting.

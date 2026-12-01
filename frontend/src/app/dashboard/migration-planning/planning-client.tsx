@@ -3,11 +3,9 @@
 import { useMemo, useState } from "react";
 import ExecutionPanel from "./execution-panel";
 import {
-  applyDestinationDDL,
   createMigrationPlan,
   loadPlanTables,
   loadProjectPlanningData,
-  previewDestinationDDL,
   regenerateMappingSuggestions,
   rediscoverDestination,
   saveColumnMappings,
@@ -61,7 +59,6 @@ export default function MigrationPlanningClient({
   const [tables, setTables] = useState<PlanTable[]>([]);
   const [activeTableId, setActiveTableId] = useState("");
   const [validation, setValidation] = useState<any>(null);
-  const [ddl, setDdl] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -79,7 +76,6 @@ export default function MigrationPlanningClient({
     setTables([]);
     setActiveTableId("");
     setValidation(null);
-    setDdl(null);
     setSourceId(data.connections.find((item: Connection) => item.role === "source")?.id ?? "");
     setDestinationId(data.connections.find((item: Connection) => item.role === "destination")?.id ?? "");
   }
@@ -101,7 +97,6 @@ export default function MigrationPlanningClient({
   async function openPlan(id: string) {
     setPlanId(id);
     setValidation(null);
-    setDdl(null);
     await run(() => loadPlanTables(projectId, id), (result: any) => {
       setTables(result);
       setActiveTableId(result[0]?.id ?? "");
@@ -143,8 +138,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables(result);
         setValidation(null);
-        setDdl(null);
-        setNotice("Table selection and destination names saved.");
+            setNotice("Table selection and destination names saved.");
       },
     );
   }
@@ -156,8 +150,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables(result);
         setValidation(null);
-        setDdl(null);
-        setNotice("Column mapping suggestions regenerated.");
+            setNotice("Column mapping suggestions regenerated.");
       },
     );
   }
@@ -181,8 +174,7 @@ export default function MigrationPlanningClient({
       (result: any) => {
         setTables((current) => current.map((table) => table.id === activeTable.id ? { ...table, mappings: result } : table));
         setValidation(null);
-        setDdl(null);
-        setNotice("Column mappings saved.");
+            setNotice("Column mappings saved.");
       },
     );
   }
@@ -191,16 +183,8 @@ export default function MigrationPlanningClient({
     if (!planId) return;
     await run(() => validateMigrationPlan(projectId, planId), (result: any) => {
       setValidation(result);
-      setNotice(result.valid ? "Plan validation passed." : "Resolve the validation errors before preparing the destination schema.");
+      setNotice(result.valid ? "Plan validation passed." : "Resolve the validation errors before queueing the native migration.");
       setPlans((current) => current.map((plan) => plan.id === planId ? { ...plan, status: result.valid ? "ready" : "draft" } : plan));
-    });
-  }
-
-  async function preview() {
-    if (!planId) return;
-    await run(() => previewDestinationDDL(projectId, planId), (result: any) => {
-      setDdl(result);
-      setNotice("Destination DDL preview generated. Review every statement before applying.");
     });
   }
 
@@ -212,21 +196,10 @@ export default function MigrationPlanningClient({
       setTables(refreshedTables);
       setActiveTableId((current) => refreshedTables.some((table:any) => table.id === current) ? current : (refreshedTables[0]?.id ?? ""));
       setValidation(null);
-      setDdl(null);
-      return result;
+        return result;
     }, () => setNotice("Destination rediscovered. The plan has been refreshed against the live database schema."));
   }
 
-  async function applyDDL() {
-    if (!planId) return;
-    if (!window.confirm("Apply the displayed CREATE SCHEMA / CREATE TABLE statements to the destination database? No rows will be transferred.")) return;
-    await run(() => applyDestinationDDL(projectId, planId), async (result: any) => {
-      setNotice(result.message);
-      setPlans((current) => current.map((plan) => plan.id === planId ? { ...plan, status: "schema_prepared" } : plan));
-      const nextTables = await loadPlanTables(projectId, planId);
-      setTables(nextTables);
-    });
-  }
 
   const sourceConnections = connections.filter((item) => item.role === "source");
   const destinationConnections = connections.filter((item) => item.role === "destination");
@@ -249,7 +222,7 @@ export default function MigrationPlanningClient({
           </label>
           <label className="text-sm font-medium text-slate-700">
             Existing migration plan
-            <select value={planId} onChange={(event) => { const nextId = event.target.value; if (nextId) openPlan(nextId); else { setPlanId(""); setTables([]); setActiveTableId(""); setValidation(null); setDdl(null); } }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
+            <select value={planId} onChange={(event) => { const nextId = event.target.value; if (nextId) openPlan(nextId); else { setPlanId(""); setTables([]); setActiveTableId(""); setValidation(null); } }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
               <option value="">Create a new plan…</option>
               {plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {plan.status}</option>)}
             </select>
@@ -275,7 +248,7 @@ export default function MigrationPlanningClient({
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button disabled={busy || !projectId || !sourceId || !destinationId || sourceId === destinationId} onClick={createPlan} className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">Create migration plan</button>
-          <span className="text-xs text-slate-500">Both connections must have completed Phase 3 discovery.</span>
+          <span className="text-xs text-slate-500">Both connections must have completed database discovery.</span>
         </div>
         {connections.length === 0 && <p className="mt-3 text-sm text-amber-700">No database connections found for this project.</p>}
         {!planId && error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
@@ -286,9 +259,10 @@ export default function MigrationPlanningClient({
           <section className="rounded-xl border bg-white p-6 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold">2. Select source tables</h2>
-                <p className="mt-1 text-sm text-slate-500">{selectedCount} selected · {tables.length} discovered candidates</p>
+                <h2 className="text-lg font-semibold">2. Confirm database coverage</h2>
+                <p className="mt-1 text-sm text-slate-500">{selectedCount} selected · {tables.length} discovered candidates. The native pipeline dumps the complete database; select all regular tables as a coverage check.</p>
               </div>
+              <button disabled={busy || !tables.length} onClick={() => setTables((current) => current.map((table) => table.source_table_type === "table" ? { ...table, selected: true } : table))} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Select all regular tables</button>
               <button disabled={busy || !tables.length} onClick={saveSelection} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Save selection</button>
             </div>
             <div className="mt-4 overflow-x-auto">
@@ -320,8 +294,9 @@ export default function MigrationPlanningClient({
             <section className="rounded-xl border bg-white p-6 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold">3. Column mappings</h2>
-                  <p className="mt-1 text-sm text-slate-500">{activeTable.source_schema}.{activeTable.source_table} → {activeTable.destination_schema}.{activeTable.destination_table}</p>
+                  <h2 className="text-lg font-semibold">3. Column mapping reference (not applied)</h2>
+                  <p className="mt-1 text-sm text-slate-500">The native PostgreSQL archive preserves the source schema and column definitions. These legacy mappings are retained for future heterogeneous migration support and do not alter this run.</p>
+                  <p className="mt-1 text-xs text-slate-500">{activeTable.source_schema}.{activeTable.source_table} → {activeTable.destination_schema}.{activeTable.destination_table}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button disabled={busy} onClick={suggestMappings} className="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50">Regenerate suggestions</button>
@@ -350,11 +325,9 @@ export default function MigrationPlanningClient({
           )}
 
           <section className="rounded-xl border bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold">4. Validate and prepare destination schema</h2>
+            <h2 className="text-lg font-semibold">4. Validate native migration plan</h2>
             <div className="mt-4 flex flex-wrap gap-3">
               <button disabled={busy} onClick={validate} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50">Validate plan</button>
-              <button disabled={busy} onClick={preview} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50">Preview destination DDL</button>
-              <button disabled={busy || !ddl?.statements?.length} onClick={applyDDL} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Apply DDL to destination</button>
               <button disabled={busy || !destinationId} onClick={rediscoverDestinationSchema} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">Rediscover destination</button>
             </div>
             {validation && (
@@ -364,14 +337,7 @@ export default function MigrationPlanningClient({
                 {validation.warnings?.map((item: string) => <p key={item} className="mt-2 text-sm text-amber-700">• {item}</p>)}
               </div>
             )}
-            {ddl && (
-              <div className="mt-4 space-y-3">
-                <div className="flex flex-wrap gap-4 text-sm text-slate-600"><span>{ddl.tables_to_create} tables to create</span><span>{ddl.schemas_to_create.length} schemas to create</span></div>
-                {ddl.warnings?.map((item: string) => <p key={item} className="text-sm text-amber-700">• {item}</p>)}
-                <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{ddl.statements.join("\n\n") || "-- No destination DDL is required."}</pre>
-              </div>
-            )}
-            <p className="mt-4 text-xs text-slate-500">Applying DDL creates missing schemas and tables only. It does not drop, truncate, or alter existing tables and does not transfer data.</p>
+            <p className="mt-4 text-xs text-amber-700">Native pg_dump/pg_restore migrates the complete source database and preserves source object names and definitions. Column mappings and destination DDL are not applied. Use a fresh, empty destination database. Preflight rejects existing user objects instead of overwriting them.</p>
             {error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
           </section>
         </>

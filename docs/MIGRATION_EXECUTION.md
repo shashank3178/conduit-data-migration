@@ -2,14 +2,7 @@
 
 Execution transfers selected, validated plan tables after destination schema preparation. The API queues jobs in metadata PostgreSQL; a separately operated worker claims and executes them.
 
-## Start services
-
-From repository root, start the metadata, source and destination PostgreSQL containers. From backend/, install the project dependencies and apply migrations:
-
-~~~powershell
-python -m pip install -e ".[dev]"
-alembic upgrade head
-~~~
+## Start the API after configuring the metadata PostgreSQL URL. Alembic migrations are applied automatically during startup.
 
 Run the API in one terminal:
 
@@ -91,6 +84,10 @@ This validation is exact for the mapped columns and primary-key ordering. It sca
 - POST .../runs/{run_id}/resume — resume failed/cancelled run from persisted checkpoint
 - POST .../runs/{run_id}/cancel — request cooperative cancellation
 
+## Destination conflict behaviour
+
+The native archive restore allows unrelated existing destination objects. Same-name conflicts fail by default and are surfaced in the run diagnostics. An explicitly configured replace policy uses destructive pg_restore clean semantics. Dependency-safe skip-on-conflict is not yet implemented; do not suppress restore errors because dependent objects may be left inconsistent.
+
 ## Operational checks
 
 From backend/:
@@ -98,7 +95,6 @@ From backend/:
 ~~~powershell
 ruff check app tests
 pytest -q
-alembic upgrade head
 alembic current
 alembic heads
 ~~~

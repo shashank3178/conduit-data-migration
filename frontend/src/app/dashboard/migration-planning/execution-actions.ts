@@ -11,9 +11,9 @@ async function token() {
   return result.token;
 }
 
-export async function startMigrationRun(projectId: string, planId: string, batchSize: number, writeStrategy: "INSERT_ONLY" | "UPSERT") {
+export async function startMigrationRun(projectId: string, planId: string) {
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs`, await token(), {
-    method: "POST", body: JSON.stringify({ batch_size: batchSize, write_strategy: writeStrategy }),
+    method: "POST", body: JSON.stringify({ pipeline_version: "pg_dump_restore_v1" }),
   });
 }
 export async function listMigrationRuns(projectId: string, planId: string) {
@@ -35,6 +35,13 @@ export async function cancelMigrationRun(projectId: string, planId: string, runI
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs/${runId}/cancel`, await token(), { method: "POST" });
 }
 
+export async function getMigrationRunPipeline(projectId: string, planId: string, runId: string) {
+  return apiRequest<any>(
+    `/projects/${projectId}/migration-plans/${planId}/runs/${runId}/pipeline`,
+    await token(),
+    { cache: "no-store" },
+  );
+}
 export async function getMigrationRunEvents(projectId: string, planId: string, runId: string) {
   return apiRequest<any[]>(`/projects/${projectId}/migration-plans/${planId}/runs/${runId}/events`, await token(), { cache: "no-store" });
 }
@@ -68,6 +75,14 @@ export async function getMigrationPlanMetrics(projectId: string, planId: string)
 export async function getMigrationRunMetrics(projectId: string, planId: string, runId: string) {
   return apiRequest<any>(
     `/projects/${projectId}/migration-plans/${planId}/runs/${runId}/metrics`,
+    await token(),
+    { cache: "no-store" },
+  );
+}
+
+export async function getMigrationRunValidation(projectId: string, planId: string, runId: string) {
+  return apiRequest<any>(
+    `/projects/${projectId}/migration-plans/${planId}/runs/${runId}/validation`,
     await token(),
     { cache: "no-store" },
   );
