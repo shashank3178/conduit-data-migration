@@ -320,7 +320,7 @@ export default function MigrationPlanningClient({
             <section className="rounded-xl border bg-white p-6 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold">3. Column mappings</h2>
+                  <h2 className="text-lg font-semibold">3. Column mapping reference</h2>
                   <p className="mt-1 text-sm text-slate-500">{activeTable.source_schema}.{activeTable.source_table} → {activeTable.destination_schema}.{activeTable.destination_table}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -350,11 +350,11 @@ export default function MigrationPlanningClient({
           )}
 
           <section className="rounded-xl border bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-semibold">4. Validate and prepare destination schema</h2>
+            <h2 className="text-lg font-semibold">4. Validate native migration plan</h2>
             <div className="mt-4 flex flex-wrap gap-3">
               <button disabled={busy} onClick={validate} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50">Validate plan</button>
-              <button disabled={busy} onClick={preview} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50">Preview destination DDL</button>
-              <button disabled={busy || !ddl?.statements?.length} onClick={applyDDL} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Apply DDL to destination</button>
+              
+              
               <button disabled={busy || !destinationId} onClick={rediscoverDestinationSchema} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">Rediscover destination</button>
             </div>
             {validation && (
@@ -371,7 +371,7 @@ export default function MigrationPlanningClient({
                 <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{ddl.statements.join("\n\n") || "-- No destination DDL is required."}</pre>
               </div>
             )}
-            <p className="mt-4 text-xs text-slate-500">Applying DDL creates missing schemas and tables only. It does not drop, truncate, or alter existing tables and does not transfer data.</p>
+            <p className="mt-4 text-xs text-amber-700">Native pg_dump/pg_restore preserves source table definitions and names; column mappings and destination DDL are not applied. Use a fresh, empty destination database. Preflight rejects existing user objects instead of overwriting them.</p>
             {error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
           </section>
         </>
