@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 RunStatus = Literal["queued", "running", "completed", "failed", "cancel_requested", "cancelled", "partially_failed"]
-PipelineVersion = Literal["pg_dump_restore_v1"]
+PipelineVersion = Literal["pg_dump_restore_v1", "pgcopydb_stream_v1"]
 ConflictPolicy = Literal["fail", "replace"]
 OwnershipMode = Literal["current_user", "preserve"]
 PrivilegeMode = Literal["omit", "preserve"]
@@ -20,6 +20,9 @@ class MigrationRunCreate(BaseModel):
     conflict_policy: ConflictPolicy = "fail"
     ownership_mode: OwnershipMode = "current_user"
     privilege_mode: PrivilegeMode = "omit"
+    table_jobs: int = Field(default=0, ge=0, le=64)
+    index_jobs: int = Field(default=0, ge=0, le=64)
+    split_tables_larger_than_bytes: int = Field(default=10737418240, ge=0, le=1099511627776)
 
 
 class MigrationRunTableResponse(BaseModel):
