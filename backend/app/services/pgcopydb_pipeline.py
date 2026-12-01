@@ -219,8 +219,8 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     table_requested = max(1, int(options.get("table_jobs") or os.getenv("CONDUIT_PGCOPYDB_TABLE_JOBS", str(min(8, cpu_limit)))))
     index_requested = max(1, int(options.get("index_jobs") or os.getenv("CONDUIT_PGCOPYDB_INDEX_JOBS", str(min(8, cpu_limit)))))
     total_budget = min(headroom, max(1, int(os.getenv("CONDUIT_PGCOPYDB_MAX_JOBS", "16"))))
-    table_jobs = max(1, min(table_requested, total_budget))
-    index_jobs = max(1, min(index_requested, max(1, total_budget - min(table_jobs, total_budget - 1))))
+    table_jobs = max(1, min(table_requested, max(1, total_budget // 2)))
+    index_jobs = max(1, min(index_requested, max(1, total_budget - table_jobs)))
     args = [
         "clone", "--dir", str(workdir),
         "--table-jobs", str(table_jobs), "--index-jobs", str(index_jobs),
