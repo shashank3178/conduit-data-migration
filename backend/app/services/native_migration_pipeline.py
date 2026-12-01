@@ -586,6 +586,11 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             completed_restore = db.query(MigrationRunStage).filter_by(
                 run_id=run.id, stage="restore", status="completed"
             ).order_by(MigrationRunStage.created_at.desc()).first()
+            restore_recovery = db.query(MigrationRunStage).filter(
+                MigrationRunStage.run_id == run.id,
+                MigrationRunStage.stage == "restore",
+                MigrationRunStage.status.in_(["failed", "interrupted", "running"]),
+            ).count() > 0
             if completed_restore:
                 # Worker died after persisting restore completion but before
                 # finalizing the parent run row.
@@ -623,64 +628,63 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             db.refresh(source_record)
             db.refresh(destination_record)
 
-        # Resolve policy for both fresh and resumed restores; it is immutable per run.
-        conflict_policy = _run_conflict_policy(run_id)
-
-        # A completed immutable artifact is the durable checkpoint between dump and restore.
+        # Resolve per-run policies and a compatible source/destination toolchain.
+        policies = _run_restore_policies(run_id)
+        conflict_policy = policies["conflict_policy"]
+        ownership_mode = policies["ownership_mode"]
+        privilege_mode = policies["privilege_mode"]
+        stage_record = _start_stage(run_id, "preflight")
+        preflight = _preflight(
+            source_record, destination_record,
+            conflict_policy=conflict_policy,
+            ownership_mode=ownership_mode,
+            privilege_mode=privilege_mode,
+        )
+        source_major = preflight["source_server_version_num"] // 10000
+        destination_major = preflight["destination_server_version_num"] // 10000
+        toolchain = resolve_postgres_toolchain(source_major, destination_major)
+        dump_client_version = ".".join(map(str, toolchain.dump_version))
+        restore_client_version = ".".join(map(str, toolchain.restore_version))
+        preflight.update({
+            "pg_dump_version": dump_client_version,
+            "pg_restore_version": restore_client_version,
+            "pg_dump_binary": Path(toolchain.pg_dump).name,
+            "pg_restore_binary": Path(toolchain.pg_restore).name,
+            "pg_dump_binary_path": toolchain.pg_dump,
+            "pg_restore_binary_path": toolchain.pg_restore,
+            "configured_dump_jobs": dump_jobs,
+            "configured_restore_jobs": restore_jobs,
+        })
         if not reuse_completed_artifact:
-            stage_record = _start_stage(run_id, "preflight")
-            dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
-            restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
-            preflight = _preflight(source_record, destination_record, conflict_policy=conflict_policy)
             free_bytes = shutil.disk_usage(_artifact_root()).free
             preflight["artifact_storage_free_bytes"] = free_bytes
-            if preflight["source_connections_free"] < dump_jobs + 1:
+            dump_jobs = min(dump_jobs, max(0, preflight["source_connections_free"] - 1))
+            if dump_jobs < 1:
                 raise ValueError(
-                    f"Source has only {preflight['source_connections_free']} free connections; "
-                    f"parallel pg_dump requires at least {dump_jobs + 1}."
-                )
-            if preflight["destination_connections_free"] < restore_jobs:
-                raise ValueError(
-                    f"Destination has only {preflight['destination_connections_free']} free connections; "
-                    f"parallel pg_restore requires {restore_jobs}."
+                    "Source has insufficient free connections for parallel pg_dump. "
+                    "At least two connections must be available; reduce other workloads or increase provider capacity."
                 )
             if free_bytes < preflight["source_size_bytes"]:
                 raise ValueError(
                     "Artifact storage free space is smaller than the source database footprint; "
                     "free space or configure CONDUIT_ARTIFACT_ROOT on a larger volume."
                 )
-            source_major = preflight["source_server_version_num"] // 10000
-            destination_major = preflight["destination_server_version_num"] // 10000
-            dump_major = _client_major(dump_client_version)
-            restore_major = _client_major(restore_client_version)
-            # pg_dump must understand the source server. Newer clients can dump
-            # older servers; older clients cannot dump newer servers.
-            if dump_major < source_major:
-                raise ValueError(
-                    f"pg_dump {dump_major} cannot dump PostgreSQL {source_major}; "
-                    "install pg_dump matching or newer than the source server."
-                )
-            # pg_restore must understand the archive format emitted by pg_dump.
-            if restore_major < dump_major:
-                raise ValueError(
-                    f"pg_restore {restore_major} cannot reliably read the PostgreSQL {dump_major} archive; "
-                    "install pg_restore matching or newer than pg_dump."
-                )
-            # Native archive restore is suitable for same-version and forward
-            # upgrades. PostgreSQL does not promise logical downgrade support.
-            if destination_major < source_major:
-                raise ValueError(
-                    "Native archive restore does not support PostgreSQL major-version downgrades. "
-                    "Use a logical streaming engine with explicit type/DDL compatibility handling."
-                )
-            preflight["pg_dump_version"] = dump_client_version
-            preflight["pg_restore_version"] = restore_client_version
-            _finish_stage(run_id, stage_record, metrics=preflight)
-            with SessionLocal() as db:
-                current = db.get(MigrationRun, run_id)
-                current.source_size_bytes = preflight["source_size_bytes"]
-                db.commit()
+        restore_jobs = min(restore_jobs, preflight["destination_connections_free"])
+        if restore_jobs < 1:
+            raise ValueError(
+                "Destination has no free connections for pg_restore. Close idle workloads or increase provider capacity."
+            )
+        preflight["effective_dump_jobs"] = dump_jobs if not reuse_completed_artifact else 0
+        preflight["effective_restore_jobs"] = restore_jobs
+        preflight["artifact_reused"] = reuse_completed_artifact
+        preflight["restore_recovery"] = restore_recovery
+        _finish_stage(run_id, stage_record, metrics=preflight)
+        with SessionLocal() as db:
+            current = db.get(MigrationRun, run_id)
+            current.source_size_bytes = preflight["source_size_bytes"]
+            db.commit()
 
+        if not reuse_completed_artifact:
             stage_record = _start_stage(run_id, "dump")
             run_dir.mkdir(parents=True, exist_ok=True)
             if archive_path.exists():
@@ -711,7 +715,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 jobs=dump_jobs,
                 compression=int(os.getenv("CONDUIT_PG_DUMP_COMPRESSION", "0")),
             )
-            _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
+            _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id, executable=toolchain.pg_dump)
             dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
@@ -769,7 +773,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             stage_record = None
         stage_record = _start_stage(run_id, "restore")
         toc_path = _build_restore_toc_list(
-            archive_path, destination_record, destination_credentials, run_id
+            archive_path, destination_record, destination_credentials, run_id,
+            pg_restore_executable=toolchain.pg_restore,
         )
         restore_options = RestoreOptions(
             archive_directory=archive_path,
@@ -777,12 +782,15 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             no_owner=True,
             no_acl=True,
             replace_objects=conflict_policy == "replace",
+            clean_objects=restore_recovery,
+            ownership_mode=ownership_mode,
+            privilege_mode=privilege_mode,
             toc_list=toc_path,
         )
         started = time.monotonic()
         try:
             _run_tool("pg_restore", build_pg_restore_args(destination_target, restore_options),
-                      destination_credentials, run_id)
+                      destination_credentials, run_id, executable=toolchain.pg_restore)
         finally:
             toc_path.unlink(missing_ok=True)
         restore_duration_ms = max(1, round((time.monotonic() - started) * 1000))
