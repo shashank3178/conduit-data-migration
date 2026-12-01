@@ -1,11 +1,10 @@
 import subprocess
-from pathlib import Path
-
+from pathlib import Path\nfrom types import SimpleNamespace\n
 import pytest
 
 from app.schemas.migration_run import MigrationRunCreate
 from app.services.migration_engines import ENGINE_CAPABILITIES, is_supported_engine, select_engine
-from app.services.pgcopydb_pipeline import resolve_pgcopydb
+from app.services.pgcopydb_pipeline import _pguri, _private_pgpass, resolve_pgcopydb
 
 
 def test_pgcopydb_engine_is_registered_and_full_database():
@@ -60,3 +59,40 @@ def test_pgcopydb_runtime_detection_validates_version(monkeypatch, tmp_path):
     path, version = resolve_pgcopydb()
     assert Path(path) == executable.resolve()
     assert "0.18" in version
+
+
+def test_pgcopydb_connection_uri_does_not_embed_password(monkeypatch):
+    monkeypatch.setattr("app.services.pgcopydb_pipeline.decrypt_password", lambda _: "secret")
+    record = SimpleNamespace(
+        username="migrator", host="db.example.test", port=5432,
+        database="appdb", sslmode="require", password_encrypted="encrypted",
+    )
+    uri = _pguri(record)
+    assert "secret" not in uri
+    assert "migrator@" in uri
+    assert "sslmode=require" in uri
+
+
+def test_pgcopydb_pgpass_file_contains_both_endpoints_and_is_private(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.pgcopydb_pipeline.decrypt_password",
+        lambda value: f"plain-{value}",
+    )
+    source = SimpleNamespace(
+        host="source.example.test", port=5432, database="source_db",
+        username="source_user", password_encrypted="source-secret",
+    )
+    target = SimpleNamespace(
+        host="target.example.test", port=5432, database="target_db",
+        username="target_user", password_encrypted="target-secret",
+    )
+    path = _private_pgpass(source, target)
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 2
+        assert "source.example.test:5432:source_db:source_user:plain-source-secret" == lines[0]
+        assert "target.example.test:5432:target_db:target_user:plain-target-secret" == lines[1]
+        if __import__("os").name != "nt":
+            assert Path(path).stat().st_mode & 0o777 == 0o600
+    finally:
+        Path(path).unlink(missing_ok=True)
