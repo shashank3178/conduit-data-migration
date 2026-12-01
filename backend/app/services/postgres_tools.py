@@ -111,9 +111,13 @@ def resolve_postgres_tool(name: str, *, minimum_major: int | None = None) -> str
         if minimum_major is None or version[0] >= minimum_major:
             compatible.append((version, candidate))
     if not compatible:
-        found = ", ".join(
-            f"{Path(path).parent.name} ({_client_version(path)[0]})" for path in candidates
-        )
+        discovered = []
+        for path in candidates:
+            try:
+                discovered.append(f"{Path(path).parent.name} ({_client_version(path)[0]})")
+            except PostgreSQLToolError:
+                discovered.append(f"{Path(path).parent.name} (unusable)")
+        found = ", ".join(discovered)
         requirement = f" at least PostgreSQL {minimum_major}" if minimum_major is not None else ""
         raise PostgreSQLToolError(
             f"No compatible {name} binary{requirement} was found. Available: {found}. "
