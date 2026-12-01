@@ -217,7 +217,7 @@ def _role_compatibility_report(source: DatabaseConnection, target: DatabaseConne
     })
     not_members = [
         name for name in owner_roles
-        if not target_roles[name]["superuser"] and not target_roles[name]["member"]
+        if not target_roles[name]["member"]
     ]
     current_user_superuser = any(
         item["superuser"] and item["current_user"] for item in target_roles.values()
