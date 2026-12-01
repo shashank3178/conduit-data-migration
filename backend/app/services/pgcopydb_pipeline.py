@@ -370,7 +370,15 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             user=source.username, password=decrypt_password(source.password_encrypted),
             sslmode=source.sslmode, connect_timeout=10,
         ) as conn:
-            source_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
+            source_info = conn.execute("""
+                SELECT current_setting('server_version_num')::int,
+                       pg_database_size(current_database()),
+                       (SELECT count(*)::int FROM pg_class c
+                        JOIN pg_namespace n ON n.oid=c.relnamespace
+                        WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema')
+                          AND n.nspname NOT LIKE 'pg_%')
+            """).fetchone()
+            source_version, source_size_bytes, source_table_count = source_info
         with psycopg.connect(
             host=target.host, port=target.port, dbname=target.database,
             user=target.username, password=decrypt_password(target.password_encrypted),
@@ -397,6 +405,8 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             stage = db.get(MigrationRunStage, stage_id)
+            run.source_size_bytes = int(source_size_bytes)
+            run.total_tables = int(source_table_count)
             stage.status = "completed"
             stage.finished_at = datetime.now(UTC)
             stage.metrics = preflight
@@ -420,6 +430,14 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             stage = db.get(MigrationRunStage, clone_stage_id)
+            with psycopg.connect(
+                host=target.host, port=target.port, dbname=target.database,
+                user=target.username, password=decrypt_password(target.password_encrypted),
+                sslmode=target.sslmode, connect_timeout=10,
+            ) as conn:
+                run.restored_size_bytes = int(conn.execute(
+                    "SELECT pg_database_size(current_database())"
+                ).fetchone()[0])
             now = datetime.now(UTC)
             stage.status = "completed"
             stage.finished_at = now
