@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -143,7 +144,7 @@ def _stage_fail(db: Session, run_id: uuid.UUID, stage_record: MigrationRunStage 
         db.commit()
 
 
-def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection, selected_tables: list[MigrationPlanTable]) -> dict:
+def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection) -> dict:
     if source_record.id == destination_record.id:
         raise ValueError("Source and destination connections must be different.")
     if (
@@ -164,6 +165,17 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('lc_collate'),
                    pg_database_size(current_database())
         """).fetchone()
+        unreadable_tables = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND NOT has_table_privilege(c.oid, 'SELECT')
+        """).fetchone()[0])
+        source_extensions = dict(source.execute(
+            "SELECT extname, extversion FROM pg_extension ORDER BY extname"
+        ).fetchall())
 
 
     with psycopg.connect(
@@ -176,8 +188,14 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('server_encoding'),
                    current_setting('lc_collate'),
                    pg_database_size(current_database()),
-                   (SELECT count(*)::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%')
+                   (SELECT count(*)::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'),
+                   has_database_privilege(current_user, current_database(), 'CREATE')
         """).fetchone()
+        available_extensions = {}
+        for extension_name, extension_version in destination.execute(
+            "SELECT name, version FROM pg_available_extension_versions"
+        ).fetchall():
+            available_extensions.setdefault(extension_name, set()).add(extension_version)
 
     if source_info[0] // 10000 != destination_info[0] // 10000:
         raise ValueError("Source and destination PostgreSQL major versions must match for this initial native pipeline.")
@@ -185,6 +203,16 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         raise ValueError("Source and destination database encodings differ.")
     if source_info[2] != destination_info[2]:
         raise ValueError("Source and destination database collations differ.")
+    if unreadable_tables:
+        raise ValueError(f"Source role cannot SELECT from {unreadable_tables} regular table(s); pg_dump requires read access.")
+    if not destination_info[5]:
+        raise ValueError("Destination role requires CREATE privilege on the target database.")
+    missing_extensions = [
+        f"{name} ({version})" for name, version in source_extensions.items()
+        if version not in available_extensions.get(name, set())
+    ]
+    if missing_extensions:
+        raise ValueError("Destination server is missing compatible PostgreSQL extensions: " + ", ".join(missing_extensions))
     if destination_info[4] > 0:
         raise ValueError(
             "The destination database is not empty. The native restore pipeline currently requires a fresh target database; "
@@ -201,6 +229,9 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_database_size_bytes": int(source_info[3]),
         "destination_initial_size_bytes": int(destination_info[3]),
         "destination_user_objects": int(destination_info[4]),
+        "source_tables_without_select": unreadable_tables,
+        "source_extensions": source_extensions,
+        "destination_create_privilege": bool(destination_info[5]),
     }
 
 
@@ -329,7 +360,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
             stage_record = _stage_start(db, run, "preflight")
-            preflight = _preflight(source_record, destination_record, selected_tables)
+            preflight = _preflight(source_record, destination_record)
             _stage_finish(db, run, stage_record, metrics=preflight)
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
