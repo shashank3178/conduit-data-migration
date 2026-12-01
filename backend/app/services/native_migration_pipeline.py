@@ -469,7 +469,9 @@ def _build_restore_toc_list(
     toc_path = archive_path.parent / f"restore-{run_id}-toc.list"
     toc_path.write_text("\\n".join(filtered) + "\\n", encoding="utf-8")
     return toc_path
-\n\ndef _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
+
+
+def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
     candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
         MigrationPlanTable.source_schema, MigrationPlanTable.source_table
     ).all()
