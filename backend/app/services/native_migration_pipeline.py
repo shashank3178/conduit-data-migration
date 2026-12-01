@@ -482,6 +482,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                     unfinished_stage.error_code = "WORKER_INTERRUPTED"
             if running_stages:
                 db.commit()
+                if artifact is not None:
+                    db.refresh(artifact)
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if not reuse_completed_artifact:
@@ -577,6 +579,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 _event(db, current, "dump_artifact_completed", artifact_id=str(saved_artifact.id),
                        archive_bytes=archive_bytes, checksum_sha256=checksum, file_count=manifest["file_count"])
                 db.commit()
+                db.refresh(current)
+                db.refresh(saved_artifact)
                 run = current
                 artifact = saved_artifact
             _finish_stage(run_id, stage_record, metrics={
