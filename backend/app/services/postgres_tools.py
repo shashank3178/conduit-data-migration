@@ -56,8 +56,8 @@ def _candidate_tool_paths(name: str) -> list[str]:
         candidates.append(str(Path(single) / executable_name))
     if os.name == "nt":
         roots = [
-            os.getenv("ProgramFiles", r"C:\\Program Files"),
-            os.getenv("ProgramFiles(x86)", r"C:\\Program Files (x86)"),
+            os.getenv("ProgramFiles", r"C:\Program Files"),
+            os.getenv("ProgramFiles(x86)", r"C:\Program Files (x86)"),
         ]
         for root in roots:
             candidates.extend(glob.glob(str(Path(root) / "PostgreSQL" / "*" / "bin" / executable_name)))
