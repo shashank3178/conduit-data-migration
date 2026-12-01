@@ -30,7 +30,10 @@ class RestoreOptions:
     no_owner: bool = True
     no_acl: bool = True
     replace_objects: bool = False
+    clean_objects: bool = False
     conflict_policy: str = "fail"
+    ownership_mode: str = "current_user"
+    privilege_mode: str = "omit"
     toc_list: Path | None = None
 
 
@@ -81,14 +84,18 @@ def build_pg_restore_args(target: PostgreSQLTarget, options: RestoreOptions) -> 
     args = ["--format=directory", f"--jobs={options.jobs}", "--exit-on-error", "--no-tablespaces"]
     args.extend(_connection_args(target))
     args.extend(["--dbname", target.database])
-    if options.no_owner:
+    if options.ownership_mode not in {"current_user", "preserve"}:
+        raise ValueError("Ownership mode must be current_user or preserve.")
+    if options.privilege_mode not in {"omit", "preserve"}:
+        raise ValueError("Privilege mode must be omit or preserve.")
+    if options.no_owner or options.ownership_mode == "current_user":
         args.append("--no-owner")
-    if options.no_acl:
+    if options.no_acl or options.privilege_mode == "omit":
         args.append("--no-acl")
     policy = options.conflict_policy.strip().lower()
     if policy not in {"fail", "replace"}:
         raise ValueError("Restore conflict policy must be 'fail' or 'replace'; dependency-safe skip is not implemented.")
-    if policy == "replace" or options.replace_objects:
+    if policy == "replace" or options.replace_objects or options.clean_objects:
         args.extend(["--clean", "--if-exists"])
     if options.toc_list is not None:
         if not Path(options.toc_list).is_file():
