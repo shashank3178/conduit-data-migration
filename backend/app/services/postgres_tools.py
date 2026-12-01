@@ -3,21 +3,25 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 
 class PostgreSQLToolError(RuntimeError):
-    """A native PostgreSQL client could not be executed successfully."""
-
     def __init__(self, message: str, *, exit_code: int | None = None, stderr_tail: str = ""):
         super().__init__(message)
         self.exit_code = exit_code
         self.stderr_tail = stderr_tail
+
+
+class PostgreSQLToolCancelled(PostgreSQLToolError):
+    """Raised after the native process has been terminated for cancellation."""
 
 
 @dataclass(frozen=True)
@@ -39,10 +43,8 @@ class ToolResult:
 
 
 def resolve_postgres_tool(name: str) -> str:
-    """Resolve a PostgreSQL client executable, honoring CONDUIT_PG_BIN_DIR."""
     if name not in {"pg_dump", "pg_restore", "pg_isready", "psql"}:
         raise ValueError(f"Unsupported PostgreSQL tool: {name}")
-
     bin_dir = os.getenv("CONDUIT_PG_BIN_DIR")
     executable_name = f"{name}.exe" if os.name == "nt" else name
     candidate = Path(bin_dir) / executable_name if bin_dir else None
@@ -60,29 +62,42 @@ def _pgpass_escape(value: str) -> str:
 
 @contextmanager
 def temporary_pgpass(credentials: PostgreSQLCredentials) -> Iterator[str]:
-    """Create a private pgpass file and remove it even when the process fails."""
-    line = ":".join(
-        _pgpass_escape(str(value))
-        for value in (
-            credentials.host,
-            credentials.port,
-            credentials.database,
-            credentials.username,
-            credentials.password,
-        )
-    )
+    line = ":".join(_pgpass_escape(str(value)) for value in (
+        credentials.host, credentials.port, credentials.database,
+        credentials.username, credentials.password,
+    ))
     fd, path = tempfile.mkstemp(prefix="conduit-pgpass-")
     try:
         if os.name != "nt":
             os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(line + "\n")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:
+            handle.write(line + "\\n")
         yield path
     finally:
         try:
             os.unlink(path)
         except FileNotFoundError:
             pass
+
+
+def _terminate_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            process.terminate()
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            if os.name == "nt":
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        process.wait(timeout=5)
 
 
 def run_postgres_tool(
@@ -92,13 +107,13 @@ def run_postgres_tool(
     *,
     timeout_seconds: int | None = None,
     stderr_limit: int = 8000,
+    cancel_check: Callable[[], bool] | None = None,
+    poll_seconds: float = 1.0,
 ) -> ToolResult:
-    """Run a PostgreSQL CLI without shell interpolation or password arguments."""
+    """Run a PostgreSQL CLI with private pgpass, timeout and process cancellation."""
     executable = resolve_postgres_tool(tool)
     command = [executable, *map(str, arguments)]
     env = os.environ.copy()
-
-    # Remove ambient password channels so this run uses only its scoped pgpass.
     env.pop("PGPASSWORD", None)
     env.pop("PGPASSFILE", None)
     env["PGCONNECT_TIMEOUT"] = env.get("PGCONNECT_TIMEOUT", "10")
@@ -106,8 +121,10 @@ def run_postgres_tool(
 
     with temporary_pgpass(credentials) as passfile:
         env["PGPASSFILE"] = passfile
+        process = None
+        started = time.monotonic()
         try:
-            completed = subprocess.run(
+            process = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -116,32 +133,42 @@ def run_postgres_tool(
                 encoding="utf-8",
                 errors="replace",
                 env=env,
-                timeout=timeout_seconds,
-                check=False,
                 shell=False,
+                start_new_session=(os.name != "nt"),
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
             )
-        except subprocess.TimeoutExpired as exc:
-            raise PostgreSQLToolError(
-                f"{tool} exceeded its execution timeout.",
-                stderr_tail=_tail(exc.stderr, stderr_limit),
-            ) from exc
+            while True:
+                if cancel_check and cancel_check():
+                    _terminate_process(process)
+                    stdout, stderr = process.communicate()
+                    raise PostgreSQLToolCancelled(
+                        f"{tool} was cancelled.", exit_code=process.returncode,
+                        stderr_tail=_tail(stderr, stderr_limit),
+                    )
+                if timeout_seconds is not None and time.monotonic() - started > timeout_seconds:
+                    _terminate_process(process)
+                    stdout, stderr = process.communicate()
+                    raise PostgreSQLToolError(
+                        f"{tool} exceeded its execution timeout.",
+                        exit_code=process.returncode, stderr_tail=_tail(stderr, stderr_limit),
+                    )
+                try:
+                    stdout, stderr = process.communicate(timeout=max(0.1, poll_seconds))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except PostgreSQLToolError:
+            raise
         except OSError as exc:
             raise PostgreSQLToolError(f"Unable to start {tool}: {exc.__class__.__name__}") from exc
 
-    stderr_tail = _tail(completed.stderr, stderr_limit)
-    if completed.returncode != 0:
+    stderr_tail = _tail(stderr, stderr_limit)
+    if process.returncode != 0:
         raise PostgreSQLToolError(
-            f"{tool} failed with exit code {completed.returncode}.",
-            exit_code=completed.returncode,
-            stderr_tail=stderr_tail,
+            f"{tool} failed with exit code {process.returncode}.",
+            exit_code=process.returncode, stderr_tail=stderr_tail,
         )
-
-    return ToolResult(
-        executable=executable,
-        exit_code=completed.returncode,
-        stdout=completed.stdout,
-        stderr_tail=stderr_tail,
-    )
+    return ToolResult(executable, process.returncode, stdout, stderr_tail)
 
 
 def _tail(value: str | bytes | None, limit: int) -> str:
