@@ -1,3 +1,4 @@
+# ruff: noqa: I001 -- preserve explicit stdlib/third-party/project import sections
 import shutil
 import uuid
 
