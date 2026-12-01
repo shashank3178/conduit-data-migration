@@ -401,36 +401,12 @@ def validate_plan(
     errors: list[str] = []
     warnings: list[str] = []
     if not regular_tables:
-        errors.append("Discovery did not find any regular source tables.")
-    elif len(selected) != len(regular_tables):
-        errors.append(
-            f"Native database migration requires all {len(regular_tables)} regular tables to be selected; "
-            f"{len(selected)} are currently selected."
-        )
+        warnings.append("Discovery did not find regular source tables; native database objects may still be migrated.")
     warnings.append(
-        "Native pg_dump/pg_restore migrates the complete database, including objects outside the table list, to preserve dependencies."
+        "The selected engine is the native full-database archive pipeline. It migrates the complete database; "
+        "table selection, destination renames, and column mappings do not restrict or transform this archive."
     )
-
-    targets: set[tuple[str, str]] = set()
-    for table in selected:
-        source_name = (table.source_schema, table.source_table)
-        target_name = (table.destination_schema, table.destination_table)
-        if target_name != source_name:
-            errors.append(
-                f"{table.source_schema}.{table.source_table} must retain its schema and table name for native pg_dump/pg_restore."
-            )
-        if target_name in targets:
-            errors.append(
-                f"More than one source table targets {table.destination_schema}.{table.destination_table}."
-            )
-        targets.add(target_name)
-        if table.destination_exists:
-            errors.append(
-                f"Destination object {table.destination_schema}.{table.destination_table} already exists. "
-                "Native restore requires an empty destination database and never overwrites existing objects."
-            )
-        if table.source_table_type != "table":
-            errors.append(f"{table.source_schema}.{table.source_table} is not a regular table.")
+    for table in regular_tables:
         if table.estimated_rows is not None:
             warnings.append(
                 f"{table.source_schema}.{table.source_table} has an estimated {table.estimated_rows} rows; "
