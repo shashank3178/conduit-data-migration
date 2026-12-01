@@ -115,7 +115,7 @@ def _seed(dsn: str, rows: int, payload_bytes: int) -> dict:
         conn.execute("CREATE INDEX events_tenant_idx ON public.events (tenant_id)")
         conn.execute("""
             INSERT INTO public.events (tenant_id, payload, created_at)
-            SELECT (g % 10000)::integer,
+            SELECT (g %% 10000)::integer,
                    repeat(md5(g::text), %s),
                    TIMESTAMPTZ '2024-01-01 00:00:00+00' + g * INTERVAL '1 second'
             FROM generate_series(1, %s) AS g
