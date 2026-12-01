@@ -1,9 +1,6 @@
 import shutil
 import uuid
 
-import psycopg
-import pytest
-
 from app.services.postgres_archive import (
     DumpOptions,
     PostgreSQLTarget,
@@ -12,6 +9,9 @@ from app.services.postgres_archive import (
     build_pg_restore_args,
 )
 from app.services.postgres_tools import PostgreSQLCredentials, run_postgres_tool
+
+import psycopg
+import pytest
 
 
 pytestmark = pytest.mark.skipif(
