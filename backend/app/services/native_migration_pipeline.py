@@ -251,6 +251,39 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                   AND nspname NOT LIKE 'pg_toast%'
             """).fetchall()
         }
+        source_object_schemas = {
+            row[0] for row in source.execute("""
+                SELECT DISTINCT n.nspname
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+                  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_class'::regclass
+                      AND d.objid = c.oid AND d.deptype = 'e'
+                  )
+                UNION
+                SELECT DISTINCT n.nspname
+                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_proc'::regclass
+                      AND d.objid = p.oid AND d.deptype = 'e'
+                  )
+                UNION
+                SELECT DISTINCT n.nspname
+                FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND t.typtype IN ('c', 'd', 'e', 'r')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_type'::regclass
+                      AND d.objid = t.oid AND d.deptype = 'e'
+                  )
+            """).fetchall()
+        }
         source_referenced_roles = {
             row[0] for row in source.execute("""
                 SELECT DISTINCT r.rolname
@@ -372,7 +405,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         )
     missing_schemas = sorted(source_schemas - set(destination_schema_rights))
     schemas_without_create = sorted(
-        schema for schema in source_schemas
+        schema for schema in source_object_schemas
         if schema in destination_schema_rights and not destination_schema_rights[schema]
     )
     if schemas_without_create:
@@ -426,6 +459,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_foreign_tables": foreign_tables,
         "source_extensions": source_extensions,
         "source_schemas": sorted(source_schemas),
+        "source_object_schemas": sorted(source_object_schemas),
         "destination_schemas_without_create": schemas_without_create,
         "compatibility_warnings": compatibility_warnings,
         "source_referenced_roles": sorted(source_referenced_roles),
