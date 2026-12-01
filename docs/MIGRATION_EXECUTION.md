@@ -1,6 +1,6 @@
 # Migration execution and reliability
 
-Execution transfers selected, validated plan tables after destination schema preparation. The API queues jobs in metadata PostgreSQL; a separately operated worker claims and executes them.
+The API queues jobs in metadata PostgreSQL; a separately operated worker claims and executes them. The current `pg_dump_restore_v1` engine is database-scoped and transfers the complete source database, regardless of table checkboxes. Its archive includes schema and data objects; table selection and column mappings do not filter this engine. Selective table migration belongs to the future logical COPY engine.
 
 ## Start the API after configuring the metadata PostgreSQL URL. Alembic migrations are applied automatically during startup.
 
@@ -18,6 +18,20 @@ python -m app.worker
 
 The worker queue uses PostgreSQL row locks (FOR UPDATE SKIP LOCKED); no Redis or Celery service is required. Multiple workers may process different runs concurrently.
 
+## Native archive execution (`pg_dump_restore_v1`)
+
+The native engine writes a PostgreSQL directory archive with parallel `pg_dump`, verifies the artifact checksum, restores with parallel `pg_restore`, and runs catalog-level structural validation. The worker selects a compatible client pair from configured binary directories. `pg_dump` must be at least as new as the source server, the restore client must understand the archive, and the destination major must not be older than the source major. Encoding differences are allowed with a warning; unrepresentable text can still fail during restore. Collation differences are reported because they can change string ordering semantics.
+
+Parallel job counts are capped by the live connection headroom reported by each provider. `CONDUIT_PG_DUMP_JOBS` and `CONDUIT_PG_RESTORE_JOBS` are upper bounds, not guaranteed worker counts.
+
+Queue options include `conflict_policy` (`fail` or `replace`), `ownership_mode` (`current_user` or `preserve`), and `privilege_mode` (`omit` or `preserve`). `fail` never drops existing objects. `replace` uses `pg_restore --clean --if-exists` with the archive TOC list, so cleanup is limited to objects in that archive; back up the destination first. `current_user` and `omit` are managed-database-friendly defaults. `preserve` requires source roles to exist at the destination and sufficient role/ownership/grant privileges.
+
+If a restore is interrupted, the immutable archive is reused. The engine does not automatically clean a failed `fail`-policy restore because that could delete a pre-existing same-name destination object. An explicitly `replace`-authorized retry may clean only the archive-listed objects. If restore completed but validation was interrupted, the engine revalidates without replaying the restore.
+
+## Legacy row-copy execution semantics
+
+The following write-strategy and per-table checkpoint notes describe the historical row-copy executor, not the native archive engine.
+
 ## Start a migration
 
 1. Complete source and destination discovery.
@@ -28,7 +42,20 @@ The worker queue uses PostgreSQL row locks (FOR UPDATE SKIP LOCKED); no Redis or
 6. Queue the migration. A queued run remains queued until a worker claims it.
 7. Inspect run, per-table progress, events and row errors.
 
-Example request body:
+Example native archive request body:
+
+~~~json
+{
+  "pipeline_version": "pg_dump_restore_v1",
+  "conflict_policy": "fail",
+  "ownership_mode": "current_user",
+  "privilege_mode": "omit"
+}
+~~~
+
+The historical batch-size and write-strategy fields remain accepted for backward compatibility but do not control `pg_dump`/`pg_restore` execution.
+
+Example legacy row-copy request body:
 
 ~~~json
 {
@@ -86,7 +113,7 @@ This validation is exact for the mapped columns and primary-key ordering. It sca
 
 ## Destination conflict behaviour
 
-The native archive restore allows unrelated existing destination objects. Same-name conflicts fail by default and are surfaced in the run diagnostics. An explicitly configured replace policy uses destructive pg_restore clean semantics. Dependency-safe skip-on-conflict is not yet implemented; do not suppress restore errors because dependent objects may be left inconsistent.
+The native archive restore retains unrelated existing destination objects. Same-name conflicts fail by default. An explicitly configured `replace` policy cleans only the archive TOC objects. Dependency-safe skip-on-conflict is not implemented. Ownership and ACL preservation are opt-in because managed providers often restrict role creation, ownership changes and grants.
 
 ## Operational checks
 
