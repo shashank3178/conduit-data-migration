@@ -25,8 +25,9 @@ The worker performs three independent checks:
    `last_value` and `is_called`, detecting missing, extra, structurally
    different, or out-of-sync sequences.
 
-The report is persisted as a `validation_finished` run event and is included
-in the existing run report JSON and CSV exports. The validation stage stores
+The report is persisted as a `validation_finished` run event, exposed directly
+by `GET /projects/{project_id}/migration-plans/{plan_id}/runs/{run_id}/validation`,
+and included in the existing run report JSON and CSV exports. The validation stage stores
 duration, table/row counts, and mismatch counts in stage metrics. A worker
 restart can discover completed restores that still have pending validation and
 resume the independent check.
