@@ -45,8 +45,9 @@ Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, reachable metadata/source/des
 ~~~powershell
 git clone https://github.com/shashank3178/conduit-data-migration.git
 cd conduit-data-migration
-Copy-Item backend/.env.example backend/.env
-Copy-Item frontend/.env.local.example frontend/.env.local
+git checkout redesign/pgdump-restore-pipeline
+New-Item -ItemType File backend/.env -Force
+New-Item -ItemType File frontend/.env.local -Force
 ~~~
 Edit backend/.env:
 - DATABASE_URL=postgresql+psycopg://<metadata-user>:<password>@<metadata-host>:5432/<metadata-db>
@@ -61,7 +62,7 @@ cd backend
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 cd ..
 ~~~
-Edit frontend/.env.local with your Auth0 client ID/secret and a new random AUTH0_SECRET. Never commit real secrets.
+Configure frontend/.env.local with the Auth0 environment variables consumed by the Next.js authentication configuration (client ID, client secret, issuer/domain, audience and AUTH0_SECRET). Never commit real secrets.
 
 ### 2. Configure PostgreSQL endpoints
 
