@@ -586,12 +586,14 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             db.refresh(source_record)
             db.refresh(destination_record)
 
+        # Resolve policy for both fresh and resumed restores; it is immutable per run.
+        conflict_policy = _run_conflict_policy(run_id)
+
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if not reuse_completed_artifact:
             stage_record = _start_stage(run_id, "preflight")
             dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
             restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
-            conflict_policy = _run_conflict_policy(run_id)
             preflight = _preflight(source_record, destination_record, conflict_policy=conflict_policy)
             free_bytes = shutil.disk_usage(_artifact_root()).free
             preflight["artifact_storage_free_bytes"] = free_bytes
