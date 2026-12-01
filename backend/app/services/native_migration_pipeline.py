@@ -332,7 +332,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
     }
 
 
-def _archive_manifest(path: Path) -> tuple[int, str, dict]:
+def _archive_manifest(path: Path, cancel_check=None) -> tuple[int, str, dict]:
     files = sorted(p for p in path.rglob("*") if p.is_file())
     if not files:
         raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
@@ -340,10 +340,15 @@ def _archive_manifest(path: Path) -> tuple[int, str, dict]:
     def hash_file(file_path: Path) -> tuple[str, int, str]:
         file_hash = hashlib.sha256()
         size = 0
+        last_cancel_check = time.monotonic()
         with file_path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
                 size += len(chunk)
                 file_hash.update(chunk)
+                if cancel_check and time.monotonic() - last_cancel_check >= 5:
+                    if cancel_check():
+                        raise PostgreSQLToolCancelled("Archive processing was cancelled.")
+                    last_cancel_check = time.monotonic()
         return file_path.relative_to(path).as_posix(), size, file_hash.hexdigest()
 
     workers = max(1, min(16, int(os.getenv("CONDUIT_ARTIFACT_CHECKSUM_WORKERS", "4"))))
@@ -365,10 +370,10 @@ def _archive_manifest(path: Path) -> tuple[int, str, dict]:
     return total, digest.hexdigest(), manifest
 
 
-def _verify_artifact(path: Path, artifact: MigrationArtifact) -> None:
+def _verify_artifact(path: Path, artifact: MigrationArtifact, cancel_check=None) -> None:
     if not path.is_dir():
         raise RuntimeError("Completed migration archive is missing from its configured artifact storage.")
-    actual_bytes, actual_checksum, _manifest = _archive_manifest(path)
+    actual_bytes, actual_checksum, _manifest = _archive_manifest(path, cancel_check=cancel_check)
     if actual_bytes != artifact.bytes or actual_checksum != artifact.checksum_sha256:
         raise RuntimeError("Migration archive integrity check failed; artifact size or SHA-256 checksum differs from its manifest.")
 
@@ -566,7 +571,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             })
 
             stage_record = _start_stage(run_id, "artifact")
-            archive_bytes, checksum, manifest = _archive_manifest(archive_path)
+            archive_bytes, checksum, manifest = _archive_manifest(archive_path, cancel_check=lambda: _cancel_requested(run_id))
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
                 saved_artifact = db.query(MigrationArtifact).filter_by(run_id=run_id).one()
@@ -601,7 +606,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         _assert_not_cancelled(run_id)
         if reuse_completed_artifact:
             stage_record = _start_stage(run_id, "artifact")
-            _verify_artifact(archive_path, artifact)
+            _verify_artifact(archive_path, artifact, cancel_check=lambda: _cancel_requested(run_id))
             _finish_stage(run_id, stage_record, metrics={
                 "archive_bytes": artifact.bytes,
                 "checksum_sha256": artifact.checksum_sha256,
