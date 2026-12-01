@@ -195,7 +195,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   }
 
   const sourceDatabaseBytes = planMetrics?.source?.physical_bytes ?? 0;
-  const preflightMetrics = pipeline?.stages?.find((stage: any) => stage.stage === "preflight" && stage.status === "completed")?.metrics;
+  const preflightMetrics = pipeline?.stages?.find((stage: any) => ["preflight", "pgcopydb_preflight"].includes(stage.stage) && stage.status === "completed")?.metrics;\n  const pgcopydbStage = pipeline?.stages?.find((stage: any) => stage.stage === "pgcopydb_clone");
 
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
@@ -307,7 +307,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
           <p key={index} className="mt-1 text-amber-700">{warning}</p>)}
         <p className="mt-1">Conflict policy: {pipeline?.conflict_policy ?? "fail"} · Ownership: {pipeline?.ownership_mode ?? "current_user"} · ACLs: {pipeline?.privilege_mode ?? "omit"}</p>
       </div>}
-      {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
+      {selected.pipeline_version === "pgcopydb_stream_v1" && <div className="rounded-lg border p-3 text-xs text-slate-600">\n        <p className="font-semibold text-slate-800">pgcopydb streaming execution</p>\n        <p className="mt-1">Stage: {pgcopydbStage?.status ?? "queued"} · Table COPY jobs: {pgcopydbStage?.metrics?.table_jobs ?? "adaptive"} · Index jobs: {pgcopydbStage?.metrics?.index_jobs ?? "adaptive"}</p>\n        <p>Split threshold: {formatBytes(pgcopydbStage?.metrics?.split_tables_larger_than_bytes)}</p>\n        <p>Elapsed: {pgcopydbStage?.metrics?.elapsed_seconds != null ? `${pgcopydbStage.metrics.elapsed_seconds}s` : "—"} · Last reported rows: {pgcopydbStage?.metrics?.reported_rows ?? "—"}</p>\n        {pgcopydbStage?.error_message && <p className="mt-1 text-red-700">{pgcopydbStage.error_message}</p>}\n      </div>}\n      {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
         <p className="font-semibold text-slate-700">Immutable directory archive</p>
         <p className="mt-1 break-all text-slate-600">SHA-256: {pipeline.artifact.checksum_sha256 ?? "Pending"}</p>
         <p className="mt-1 text-slate-500">{pipeline.artifact.manifest?.file_count ?? 0} files · {formatBytes(pipeline.artifact.bytes)}</p>
