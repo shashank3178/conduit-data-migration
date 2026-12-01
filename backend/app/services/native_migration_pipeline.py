@@ -244,6 +244,13 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         source_extensions = dict(source.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
+        source_schemas = {
+            row[0] for row in source.execute("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """).fetchall()
+        }
         source_referenced_roles = {
             row[0] for row in source.execute("""
                 SELECT DISTINCT r.rolname
