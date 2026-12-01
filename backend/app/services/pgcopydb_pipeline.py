@@ -71,6 +71,8 @@ def _pguri(record: DatabaseConnection) -> str:
     host = record.host
     if any(ch in host for ch in "/?#@"):
         raise ValueError("The configured PostgreSQL host is not valid for a connection URI.")
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     return (
         f"postgresql://{user}@{host}:{record.port}/"
         f"{quote(record.database, safe='')}?sslmode={quote(record.sslmode, safe='')}"
@@ -262,6 +264,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     env = os.environ.copy()
     env["PGCOPYDB_SOURCE_PGURI"] = _pguri(source)
     env["PGCOPYDB_TARGET_PGURI"] = _pguri(target)
+    env["PGCONNECT_TIMEOUT"] = env.get("PGCONNECT_TIMEOUT", "10")
     env.pop("PGPASSWORD", None)
     env.pop("PGPASSFILE", None)
     log_path = workdir / "pgcopydb.log"
@@ -328,7 +331,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
                 if time.monotonic() - last_persist >= 5:
                     _persist_progress(run_id, stage_id, last_line, started, last_count, progress_metrics)
                     last_persist = time.monotonic()
-            thread.join(timeout=5)
+            thread.join()
             code = process.returncode
     finally:
         if process is not None and process.poll() is None:
