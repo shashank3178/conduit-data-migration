@@ -614,10 +614,28 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 )
             source_major = preflight["source_server_version_num"] // 10000
             destination_major = preflight["destination_server_version_num"] // 10000
-            if _client_major(dump_client_version) != source_major:
-                raise ValueError("pg_dump client major version must match the source PostgreSQL server; install the matching client.")
-            if _client_major(restore_client_version) != destination_major:
-                raise ValueError("pg_restore client major version must match the destination PostgreSQL server; install the matching client.")
+            dump_major = _client_major(dump_client_version)
+            restore_major = _client_major(restore_client_version)
+            # pg_dump must understand the source server. Newer clients can dump
+            # older servers; older clients cannot dump newer servers.
+            if dump_major < source_major:
+                raise ValueError(
+                    f"pg_dump {dump_major} cannot dump PostgreSQL {source_major}; "
+                    "install pg_dump matching or newer than the source server."
+                )
+            # pg_restore must understand the archive format emitted by pg_dump.
+            if restore_major < dump_major:
+                raise ValueError(
+                    f"pg_restore {restore_major} cannot reliably read the PostgreSQL {dump_major} archive; "
+                    "install pg_restore matching or newer than pg_dump."
+                )
+            # Native archive restore is suitable for same-version and forward
+            # upgrades. PostgreSQL does not promise logical downgrade support.
+            if destination_major < source_major:
+                raise ValueError(
+                    "Native archive restore does not support PostgreSQL major-version downgrades. "
+                    "Use a logical streaming engine with explicit type/DDL compatibility handling."
+                )
             preflight["pg_dump_version"] = dump_client_version
             preflight["pg_restore_version"] = restore_client_version
             _finish_stage(run_id, stage_record, metrics=preflight)
