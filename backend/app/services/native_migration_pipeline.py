@@ -1038,7 +1038,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             with SessionLocal() as db:
                 run = db.get(MigrationRun, run_id)
                 run.validation_status = "failed"
-                _event(db, run, "validation_finished", status="failed", error=str(validation_error)[:1000])
+                _event(db, run, "validation_finished", status="failed", error=str(validation_error)[:1000],
+                       validation={"structural_validation": "failed", "error": str(validation_error)[:1000]})
                 db.commit()
             raise
         _finish_stage(run_id, stage_record, metrics=validation_metrics)
@@ -1050,7 +1051,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             run.finished_at = datetime.now(UTC)
             run.stage_finished_at = run.finished_at
             run.heartbeat_at = run.finished_at
-            _event(db, run, "validation_finished", status="passed", metrics=validation_metrics)
+            _event(db, run, "validation_finished", status="passed", validation=validation_metrics)
             db.commit()
     except Exception as exc:
         logger.exception("Native migration run %s failed", run_id)
