@@ -324,6 +324,14 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         destination_roles = {
             row[0] for row in destination.execute("SELECT rolname FROM pg_roles").fetchall()
         }
+        destination_schema_rights = {
+            row[0]: bool(row[1]) for row in destination.execute("""
+                SELECT n.nspname, has_schema_privilege(current_user, n.oid, 'CREATE')
+                FROM pg_namespace n
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+            """).fetchall()
+        }
         target_is_superuser = bool(destination.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
         ).fetchone()[0])
