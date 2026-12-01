@@ -28,7 +28,7 @@ A run is a durable state machine: queued → preflight → dumping → dump_comp
 ## Pipeline design
 
 ### 1. Project and connections
-Retain project CRUD and encrypted connection secrets. Preflight must check server version, client tool compatibility, SSL, encoding, collation, privileges, extensions, large-object access, destination capacity, connection limits and conflicting objects. Never return decrypted credentials to the browser or put passwords in process arguments/logs. Use a protected temporary pgpass file or equivalent credential channel with strict permissions and guaranteed cleanup.
+Retain project CRUD and encrypted connection secrets. Preflight must check server version, client matching tool/server major versions, SSL, encoding, collation, privileges, extensions, large-object access, destination capacity, connection limits and conflicting objects. Never return decrypted credentials to the browser or put passwords in process arguments/logs. Use a protected temporary pgpass file or equivalent credential channel with strict permissions and guaranteed cleanup.
 
 ### 2. Discovery
 Make storage-first metadata authoritative:
