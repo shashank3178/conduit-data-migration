@@ -141,6 +141,10 @@ def _release_major(version: tuple[int, int, int]) -> int:
     return version[0] * 100 + version[1] if version[0] < 10 else version[0] * 100
 
 
+def _format_release_major(value: int) -> str:
+    return f"{value // 100}.{value % 100}" if value < 1000 else str(value // 100)
+
+
 def resolve_postgres_toolchain(source_major: int, destination_major: int, *, minimum_dump_major: int | None = None) -> PostgreSQLToolchain:
     if destination_major < source_major:
         raise PostgreSQLToolError(
@@ -170,7 +174,7 @@ def resolve_postgres_toolchain(source_major: int, destination_major: int, *, min
         restore_found = sorted({_release_major(version) for version, _ in restores})
         raise PostgreSQLToolError(
             "No compatible PostgreSQL client pair is installed for "
-            f"source major {source_major} and destination major {destination_major}. "
+            f"source major {_format_release_major(source_major)} and destination major {_format_release_major(destination_major)}. "
             f"pg_dump majors found: {dump_found or 'none'}; "
             f"pg_restore majors found: {restore_found or 'none'}. "
             "Install matching or intermediate client binaries, or configure "
