@@ -6,6 +6,7 @@ It reuses the existing authenticated plan and encrypted connection records.
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
@@ -332,22 +333,34 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
 
 
 def _archive_manifest(path: Path) -> tuple[int, str, dict]:
-    digest = hashlib.sha256()
-    total = 0
-    entries = []
-    for file_path in sorted(p for p in path.rglob("*") if p.is_file()):
-        relative = file_path.relative_to(path).as_posix()
+    files = sorted(p for p in path.rglob("*") if p.is_file())
+    if not files:
+        raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
+
+    def hash_file(file_path: Path) -> tuple[str, int, str]:
         file_hash = hashlib.sha256()
         size = 0
         with file_path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
                 size += len(chunk)
                 file_hash.update(chunk)
-                digest.update(chunk)
+        return file_path.relative_to(path).as_posix(), size, file_hash.hexdigest()
+
+    workers = max(1, min(16, int(os.getenv("CONDUIT_ARTIFACT_CHECKSUM_WORKERS", "4"))))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="conduit-artifact-hash") as pool:
+        hashed_files = list(pool.map(hash_file, files))
+
+    digest = hashlib.sha256()
+    total = 0
+    entries = []
+    for relative, size, file_checksum in hashed_files:
         total += size
-        entries.append({"path": relative, "bytes": size, "sha256": file_hash.hexdigest()})
-    if not entries:
-        raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\\x00")
+        digest.update(size.to_bytes(8, "big"))
+        digest.update(bytes.fromhex(file_checksum))
+        entries.append({"path": relative, "bytes": size, "sha256": file_checksum})
+
     manifest = {"format": "directory", "files": entries, "file_count": len(entries), "bytes": total}
     return total, digest.hexdigest(), manifest
 
@@ -433,6 +446,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             root = _artifact_root()
             run_dir = root / str(run.id)
             archive_path = Path(artifact.storage_uri) if artifact else run_dir / "archive"
+            reuse_completed_artifact = bool(artifact and artifact.state == "completed" and archive_path.is_dir())
             completed_restore = db.query(MigrationRunStage).filter_by(
                 run_id=run.id, stage="restore", status="completed"
             ).order_by(MigrationRunStage.created_at.desc()).first()
@@ -463,7 +477,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                     db.commit()
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
-        if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
+        if not reuse_completed_artifact:
             stage_record = _start_stage(run_id, "preflight")
             dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
             restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
@@ -561,7 +575,8 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 db.commit()
 
         _assert_not_cancelled(run_id)
-        _verify_artifact(archive_path, artifact)
+        if reuse_completed_artifact:
+            _verify_artifact(archive_path, artifact)
         with SessionLocal() as db:
             restore_attempts = db.query(MigrationRunStage).filter(
                 MigrationRunStage.run_id == run_id,
