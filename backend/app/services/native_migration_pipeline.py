@@ -225,7 +225,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p')
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_%'
               AND CASE WHEN c.relkind IN ('r', 'p') THEN NOT has_table_privilege(c.oid, 'SELECT') ELSE false END
         """).fetchone()[0])
         unreadable_sequences = int(source.execute("""
@@ -248,7 +248,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             row[0] for row in source.execute("""
                 SELECT nspname FROM pg_namespace
                 WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND nspname NOT LIKE 'pg_toast%'
+                  AND nspname NOT LIKE 'pg_%'
             """).fetchall()
         }
         source_object_schemas = {
@@ -257,7 +257,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
                   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND n.nspname NOT LIKE 'pg_%'
                   AND NOT EXISTS (
                     SELECT 1 FROM pg_depend d
                     WHERE d.classid = 'pg_class'::regclass
@@ -317,7 +317,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                       JOIN pg_namespace n ON n.oid = c.relnamespace
                       WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
                         AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-                        AND n.nspname NOT LIKE 'pg_toast%'
+                        AND n.nspname NOT LIKE 'pg_%'
                         AND NOT EXISTS (
                           SELECT 1 FROM pg_depend d
                           WHERE d.classid = 'pg_class'::regclass
@@ -326,7 +326,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                      +
                      (SELECT count(*) FROM pg_namespace n
                       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
-                        AND n.nspname NOT LIKE 'pg_toast%'
+                        AND n.nspname NOT LIKE 'pg_%'
                         AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extnamespace = n.oid))
                      +
                      (SELECT count(*) FROM pg_type t
@@ -362,7 +362,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                 SELECT n.nspname, has_schema_privilege(current_user, n.oid, 'CREATE')
                 FROM pg_namespace n
                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND n.nspname NOT LIKE 'pg_%'
             """).fetchall()
         }
         target_is_superuser = bool(destination.execute(
@@ -607,7 +607,7 @@ def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'i', 'I')
                   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND n.nspname NOT LIKE 'pg_%'
                   AND NOT EXISTS (
                     SELECT 1 FROM pg_depend d
                     WHERE d.classid = 'pg_class'::regclass
@@ -626,7 +626,7 @@ def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
                 WHERE a.attnum > 0 AND NOT a.attisdropped
                   AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND n.nspname NOT LIKE 'pg_%'
             """).fetchall()
         }
         constraints = {
@@ -636,7 +636,7 @@ def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
                 JOIN pg_class c ON c.oid = con.conrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND n.nspname NOT LIKE 'pg_%'
             """).fetchall()
         }
         routines = {
