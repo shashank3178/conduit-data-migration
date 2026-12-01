@@ -118,3 +118,21 @@ def test_single_tool_resolver_selects_lowest_compatible_binary(monkeypatch):
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
     assert postgres_tools.resolve_postgres_tool("pg_dump", minimum_major=14) == "/pg/15/pg_dump"
+
+
+def test_newer_pg_restore_can_read_older_compatible_archive(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/15/pg_dump"],
+        "pg_restore": ["/pg/17/pg_restore"],
+    }
+    versions = {
+        "/pg/15/pg_dump": (15, 0, 0),
+        "/pg/17/pg_restore": (17, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    pair = postgres_tools.resolve_postgres_toolchain(15, 16)
+
+    assert pair.dump_version[0] == 15
+    assert pair.restore_version[0] == 17
