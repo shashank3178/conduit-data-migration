@@ -104,7 +104,10 @@ def resolve_postgres_tool(name: str, *, minimum_major: int | None = None) -> str
         )
     compatible: list[tuple[tuple[int, int, int], str]] = []
     for candidate in candidates:
-        version = _client_version(candidate)
+        try:
+            version = _client_version(candidate)
+        except PostgreSQLToolError:
+            continue
         if minimum_major is None or version[0] >= minimum_major:
             compatible.append((version, candidate))
     if not compatible:
@@ -135,14 +138,17 @@ def resolve_postgres_toolchain(source_major: int, destination_major: int, *, min
             "Native pg_dump/pg_restore cannot perform a PostgreSQL major-version downgrade. "
             "Use a logical migration engine for downgrade or type transformations."
         )
-    dumps = [
-        ( _client_version(path), path)
-        for path in _candidate_tool_paths("pg_dump")
-    ]
-    restores = [
-        (_client_version(path), path)
-        for path in _candidate_tool_paths("pg_restore")
-    ]
+    def available_versions(name: str) -> list[tuple[tuple[int, int, int], str]]:
+        available = []
+        for path in _candidate_tool_paths(name):
+            try:
+                available.append((_client_version(path), path))
+            except PostgreSQLToolError:
+                continue
+        return available
+
+    dumps = available_versions("pg_dump")
+    restores = available_versions("pg_restore")
     pairs = []
     for dump_version, dump_path in dumps:
         if not max(source_major, minimum_dump_major or source_major) <= dump_version[0] <= destination_major:
