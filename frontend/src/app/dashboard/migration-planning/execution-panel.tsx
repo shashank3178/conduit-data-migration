@@ -73,6 +73,9 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   const [planMetrics, setPlanMetrics] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [conflictPolicy, setConflictPolicy] = useState<"fail" | "replace">("fail");
+  const [ownershipMode, setOwnershipMode] = useState<"current_user" | "preserve">("current_user");
+  const [privilegeMode, setPrivilegeMode] = useState<"omit" | "preserve">("omit");
 
   const refresh = useCallback(async (preferredId?: string) => {
     setError("");
@@ -134,7 +137,11 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   async function start() {
     setBusy(true);
     try {
-      const run = await startMigrationRun(projectId, planId);
+      const run = await startMigrationRun(projectId, planId, {
+        conflict_policy: conflictPolicy,
+        ownership_mode: ownershipMode,
+        privilege_mode: privilegeMode,
+      });
       await refresh(run.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not queue native migration.");
@@ -195,7 +202,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       <h2 className="mt-1 text-lg font-semibold">5. Dump, artifact, restore and validation</h2>
       <p className="mt-1 text-sm text-slate-600">
         The worker runs parallel pg_dump for the complete database into a directory archive, verifies and persists the artifact,
-        then restores it with bounded pg_restore parallelism. A completed dump is reused when restore is retried.
+        then restores it with bounded pg_restore parallelism. A completed dump is reused when restore is retried. Restore cleanup is scoped to archive objects and catalog validation follows restore.
       </p>
     </div>
 
@@ -208,13 +215,43 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Selected tables</p>
         <p className="mt-1 text-xl font-semibold">{planMetrics?.summary?.selected_tables ?? 0}</p>
-        <p className="text-[11px] text-slate-500">All regular source tables must be selected</p>
+        <p className="text-[11px] text-slate-500">Native archive covers the complete database</p>
       </div>
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Destination footprint</p>
         <p className="mt-1 text-xl font-semibold">{formatBytes(planMetrics?.destination?.physical_bytes)}</p>
-        <p className="text-[11px] text-slate-500">Target must be a fresh, empty database</p>
+        <p className="text-[11px] text-slate-500">Existing objects follow the selected conflict policy</p>
       </div>
+    </div>
+
+    <div className="grid gap-3 rounded-lg border p-4 sm:grid-cols-3">
+      <label className="block text-xs font-medium text-slate-700">Destination conflicts
+        <select value={conflictPolicy} onChange={(event) => setConflictPolicy(event.target.value as "fail" | "replace")}
+          className="mt-1 w-full rounded-md border p-2 text-sm">
+          <option value="fail">Fail on same-name objects</option>
+          <option value="replace">Replace archive-listed objects</option>
+        </select>
+      </label>
+      <label className="block text-xs font-medium text-slate-700">Object ownership
+        <select value={ownershipMode} onChange={(event) => setOwnershipMode(event.target.value as "current_user" | "preserve")}
+          className="mt-1 w-full rounded-md border p-2 text-sm">
+          <option value="current_user">Use destination account</option>
+          <option value="preserve">Preserve source owners</option>
+        </select>
+      </label>
+      <label className="block text-xs font-medium text-slate-700">Privileges / ACLs
+        <select value={privilegeMode} onChange={(event) => setPrivilegeMode(event.target.value as "omit" | "preserve")}
+          className="mt-1 w-full rounded-md border p-2 text-sm">
+          <option value="omit">Omit source grants</option>
+          <option value="preserve">Preserve source grants</option>
+        </select>
+      </label>
+      {conflictPolicy === "replace" && <p className="sm:col-span-3 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+        Replace is destructive: pg_restore will drop and recreate only objects listed in the source archive. Back up the destination first.
+      </p>}
+      {(ownershipMode === "preserve" || privilegeMode === "preserve") && <p className="sm:col-span-3 text-xs text-slate-600">
+        Preservation requires referenced source roles to exist on the destination and the destination account to have sufficient ownership and grant privileges.
+      </p>}
     </div>
 
     <div className="flex flex-wrap items-center gap-2">
@@ -238,7 +275,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
 
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {planStatus !== "ready" &&
-      <p className="text-sm text-amber-700">Validate the selected tables and keep the destination database empty before queueing.</p>}
+      <p className="text-sm text-amber-700">Validate the migration plan before queueing. The native archive migrates the complete database; destination conflicts are handled by the selected policy.</p>}
 
     {selected && <div className="space-y-4 rounded-xl border p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -270,7 +307,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       <div className="rounded-lg border p-3">
         <h4 className="text-sm font-semibold">Independent validation</h4>
         <p className="mt-1 text-xs text-slate-600">
-          Object definitions, partition-level row fingerprints and sequence state are checked after restore.
+          Relations, columns, constraints, routines and types are checked after restore without scanning table data.
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-4">
           <Metric label="Validation status" value={validationReport?.status ?? selected.validation_status ?? "pending"} />
@@ -324,7 +361,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
     </label>}
 
     <p className="text-xs text-slate-500">
-      PostgreSQL client tools (pg_dump and pg_restore) must be installed on every worker. All workers
+      Compatible PostgreSQL client binaries must be available on every worker. The worker selects a compatible pg_dump/pg_restore pair. All workers
       processing the same queue must share CONDUIT_ARTIFACT_ROOT, or use a mounted shared filesystem.
     </p>
   </section>;
