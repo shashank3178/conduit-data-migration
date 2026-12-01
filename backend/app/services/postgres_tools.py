@@ -62,10 +62,13 @@ def _pgpass_escape(value: str) -> str:
 
 @contextmanager
 def temporary_pgpass(credentials: PostgreSQLCredentials) -> Iterator[str]:
-    line = ":".join(_pgpass_escape(str(value)) for value in (
-        credentials.host, credentials.port, credentials.database,
+    values = (
+        credentials.host, str(credentials.port), credentials.database,
         credentials.username, credentials.password,
-    ))
+    )
+    if any("\\n" in value or "\\r" in value for value in values):
+        raise ValueError("PostgreSQL connection fields cannot contain newline characters.")
+    line = ":".join(_pgpass_escape(value) for value in values)
     fd, path = tempfile.mkstemp(prefix="conduit-pgpass-")
     try:
         if os.name != "nt":
@@ -138,10 +141,19 @@ def run_postgres_tool(
                 creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
             )
             while True:
-                if cancel_check and cancel_check():
-                    _terminate_process(process)
-                    stdout, stderr = process.communicate()
-                    raise PostgreSQLToolCancelled(
+                if cancel_check:
+                    try:
+                        cancelled = cancel_check()
+                    except Exception as exc:
+                        _terminate_process(process)
+                        process.communicate()
+                        raise PostgreSQLToolError(
+                            "Unable to verify cancellation state; PostgreSQL process was stopped safely."
+                        ) from exc
+                    if cancelled:
+                        _terminate_process(process)
+                        stdout, stderr = process.communicate()
+                        raise PostgreSQLToolCancelled(
                         f"{tool} was cancelled.", exit_code=process.returncode,
                         stderr_tail=_tail(stderr, stderr_limit),
                     )
