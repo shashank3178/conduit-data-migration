@@ -185,7 +185,7 @@ Connection credentials are passed to pgcopydb through its documented source/targ
 
 ### Cross-major compatibility
 
-Unlike archive-client compatibility, pgcopydb transfers logical PostgreSQL data and is intended for migrations between PostgreSQL major versions. The engine detects and records both server versions and does not require equality. This does not guarantee every schema feature, extension, collation, cast or provider-specific object is compatible. The destination must have compatible extensions installed and destination-side schema privileges. Always run a rehearsal migration and application validation before cutover.
+Unlike archive-client compatibility, pgcopydb transfers logical PostgreSQL data and is intended for migrations between PostgreSQL major versions. The engine detects and records both server versions and supports same-major or forward-major migrations; it rejects major-version downgrades. This does not guarantee every schema feature, extension, collation, cast or provider-specific object is compatible. The destination must have compatible extensions installed and destination-side schema privileges. Always run a rehearsal migration and application validation before cutover.
 
 ### Failure recovery and consistency
 
