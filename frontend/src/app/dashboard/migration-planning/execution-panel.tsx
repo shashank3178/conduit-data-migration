@@ -129,7 +129,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       ));
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [selected?.id, selected?.status, refresh]);
+  }, [selected?.id, selected?.status, selected?.validation_status, refresh]);
 
   async function start() {
     setBusy(true);
@@ -192,7 +192,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
       <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Native PostgreSQL execution</p>
-      <h2 className="mt-1 text-lg font-semibold">5. Dump, artifact and restore</h2>
+      <h2 className="mt-1 text-lg font-semibold">5. Dump, artifact, restore and validation</h2>
       <p className="mt-1 text-sm text-slate-600">
         The worker runs parallel pg_dump for the complete database into a directory archive, verifies and persists the artifact,
         then restores it with bounded pg_restore parallelism. A completed dump is reused when restore is retried.
