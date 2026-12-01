@@ -88,3 +88,12 @@ def test_restore_builder_enables_clean_only_for_explicit_replace_policy(tmp_path
     args = build_pg_restore_args(TARGET, RestoreOptions(archive, conflict_policy="replace"))
     assert "--clean" in args
     assert "--if-exists" in args
+
+
+def test_restore_builder_uses_filtered_toc_list(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    toc = tmp_path / "restore.list"
+    toc.write_text("1; 0 0 COMMENT - test\\n", encoding="utf-8")
+    args = build_pg_restore_args(TARGET, RestoreOptions(archive, toc_list=toc))
+    assert args[args.index("--use-list") + 1] == str(toc)
