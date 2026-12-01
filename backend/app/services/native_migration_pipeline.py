@@ -173,6 +173,13 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
               AND n.nspname NOT LIKE 'pg_toast%'
               AND NOT has_table_privilege(c.oid, 'SELECT')
         """).fetchone()[0])
+        unreadable_sequences = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'S'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND NOT has_sequence_privilege(c.oid, 'SELECT')
+        """).fetchone()[0])
         source_extensions = dict(source.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
@@ -205,6 +212,8 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         raise ValueError("Source and destination database collations differ.")
     if unreadable_tables:
         raise ValueError(f"Source role cannot SELECT from {unreadable_tables} regular table(s); pg_dump requires read access.")
+    if unreadable_sequences:
+        raise ValueError(f"Source role cannot SELECT from {unreadable_sequences} sequence(s); pg_dump requires sequence access.")
     if not destination_info[5]:
         raise ValueError("Destination role requires CREATE privilege on the target database.")
     missing_extensions = [
@@ -230,6 +239,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "destination_initial_size_bytes": int(destination_info[3]),
         "destination_user_objects": int(destination_info[4]),
         "source_tables_without_select": unreadable_tables,
+        "source_sequences_without_select": unreadable_sequences,
         "source_extensions": source_extensions,
         "destination_create_privilege": bool(destination_info[5]),
     }
@@ -370,6 +380,13 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
             restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
             preflight = _preflight(source_record, destination_record)
+            free_bytes = shutil.disk_usage(_artifact_root()).free
+            preflight["artifact_storage_free_bytes"] = free_bytes
+            if free_bytes < preflight["source_size_bytes"]:
+                raise ValueError(
+                    "Artifact storage free space is smaller than the source database footprint; "
+                    "free space or configure CONDUIT_ARTIFACT_ROOT on a larger volume."
+                )
             source_major = preflight["source_server_version_num"] // 10000
             destination_major = preflight["destination_server_version_num"] // 10000
             if _client_major(dump_client_version) < source_major:
