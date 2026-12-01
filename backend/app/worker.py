@@ -69,8 +69,8 @@ def main():
     concurrency = max(1, min(32, int(os.getenv("CONDUIT_WORKER_CONCURRENCY", "1"))))
     last_recovery = 0.0
 
-    # Every run owns independent source/destination connections and a metadata
-    # Session. PostgreSQL SKIP LOCKED coordinates this pool with other workers.
+    # Every run owns independent PostgreSQL client processes and short-lived
+    # metadata sessions. SKIP LOCKED coordinates this pool with other workers.
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="conduit-run") as pool:
         active = set()
         while not _shutdown:
@@ -99,8 +99,9 @@ def main():
             else:
                 time.sleep(poll_seconds)
 
-        # Let in-flight batches finish their current destination transaction
-        # and persist the next checkpoint before process shutdown completes.
+        # Allow in-flight native stages to finish during graceful shutdown.
+        # If the process is forcibly stopped, the stale lease is recovered and
+        # the next worker resumes from the durable archive/stage checkpoint.
         for future in active:
             future.result()
 
