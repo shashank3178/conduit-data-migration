@@ -289,6 +289,7 @@ export default function MigrationPlanningClient({
                 <h2 className="text-lg font-semibold">2. Select source tables</h2>
                 <p className="mt-1 text-sm text-slate-500">{selectedCount} selected · {tables.length} discovered candidates</p>
               </div>
+              <button disabled={busy || !tables.length} onClick={() => setTables((current) => current.map((table) => table.source_table_type === "table" ? { ...table, selected: true } : table))} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Select all regular tables</button>
               <button disabled={busy || !tables.length} onClick={saveSelection} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50">Save selection</button>
             </div>
             <div className="mt-4 overflow-x-auto">
@@ -371,7 +372,7 @@ export default function MigrationPlanningClient({
                 <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-100">{ddl.statements.join("\n\n") || "-- No destination DDL is required."}</pre>
               </div>
             )}
-            <p className="mt-4 text-xs text-amber-700">Native pg_dump/pg_restore preserves source table definitions and names; column mappings and destination DDL are not applied. Use a fresh, empty destination database. Preflight rejects existing user objects instead of overwriting them.</p>
+            <p className="mt-4 text-xs text-amber-700">Native pg_dump/pg_restore migrates the complete source database and preserves source object names and definitions. Column mappings and destination DDL are not applied. Use a fresh, empty destination database. Preflight rejects existing user objects instead of overwriting them.</p>
             {error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
           </section>
         </>
