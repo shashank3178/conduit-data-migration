@@ -106,6 +106,8 @@ def get_run_pipeline(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUI
     return {
         "pipeline_version": run.pipeline_version,
         "stage": run.stage,
+        "validation_status": run.validation_status,
+        "mismatch_rows": run.mismatch_rows,
         "stage_attempt": run.stage_attempt,
         "source_size_bytes": run.source_size_bytes,
         "archive_size_bytes": run.archive_size_bytes,
@@ -138,6 +140,23 @@ def get_run_pipeline(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUI
         } for stage in stages],
     }
 
+
+@router.get("/{run_id}/validation")
+def get_run_validation(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
+                       db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    run = _owned_run(db, user, project_id, plan_id, run_id)
+    event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_finished"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    failed_event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_failed"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    return {
+        "status": run.validation_status,
+        "mismatch_rows": run.mismatch_rows,
+        "report": event.details.get("validation") if event and isinstance(event.details, dict) else None,
+        "last_error": failed_event.details if failed_event and isinstance(failed_event.details, dict) else None,
+    }
 
 @router.get("/{run_id}/events", response_model=list[MigrationRunEventResponse])
 def get_run_events(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
