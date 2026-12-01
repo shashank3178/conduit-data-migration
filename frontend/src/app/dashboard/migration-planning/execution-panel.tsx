@@ -216,7 +216,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Selected tables</p>
         <p className="mt-1 text-xl font-semibold">{planMetrics?.summary?.selected_tables ?? 0}</p>
-        <p className="text-[11px] text-slate-500">Planning metadata; native archive covers the full database</p>
+        <p className="text-[11px] text-slate-500">Planning metadata; native engines cover the full database</p>
       </div>
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Destination footprint</p>
@@ -230,7 +230,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <select value={conflictPolicy} onChange={(event) => setConflictPolicy(event.target.value as "fail" | "replace")}
           className="mt-1 w-full rounded-md border p-2 text-sm">
           <option value="fail">Fail on same-name objects</option>
-          <option value="replace">Replace archive-listed objects</option>
+          <option value="replace">Replace source objects</option>
         </select>
       </label>
       <label className="block text-xs font-medium text-slate-700">Object ownership
