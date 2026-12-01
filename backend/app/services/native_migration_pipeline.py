@@ -115,6 +115,23 @@ def _stage_finish(db: Session, run: MigrationRun, stage_record: MigrationRunStag
     db.commit()
 
 
+def _start_stage(run_id: uuid.UUID, stage: str) -> MigrationRunStage:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        if run is None:
+            raise ValueError("Migration run no longer exists.")
+        return _stage_start(db, run, stage)
+
+
+def _finish_stage(run_id: uuid.UUID, stage_record: MigrationRunStage, *, metrics=None) -> None:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        stage = db.get(MigrationRunStage, stage_record.id)
+        if run is None or stage is None:
+            raise ValueError("Migration stage record disappeared before completion.")
+        _stage_finish(db, run, stage, metrics=metrics)
+
+
 def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: Exception) -> None:
     with SessionLocal() as db:
         run = db.get(MigrationRun, run_id)
@@ -433,7 +450,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
 
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
-            stage_record = _stage_start(db, run, "preflight")
+            stage_record = _start_stage(run_id, "preflight")
             dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
             restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
             preflight = _preflight(source_record, destination_record)
@@ -452,13 +469,13 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 raise ValueError("pg_restore client is older than the destination PostgreSQL server; install a matching or newer client.")
             preflight["pg_dump_version"] = dump_client_version
             preflight["pg_restore_version"] = restore_client_version
-            _stage_finish(db, run, stage_record, metrics=preflight)
+            _finish_stage(run_id, stage_record, metrics=preflight)
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
                 current.source_size_bytes = preflight["source_size_bytes"]
                 db.commit()
 
-            stage_record = _stage_start(db, current, "dump")
+            stage_record = _start_stage(run_id, "dump")
             run_dir.mkdir(parents=True, exist_ok=True)
             if archive_path.exists():
                 shutil.rmtree(archive_path)
@@ -507,7 +524,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 db.commit()
                 run = current
                 artifact = saved_artifact
-            _stage_finish(db, run, stage_record, metrics={
+            _finish_stage(run_id, stage_record, metrics={
                 "archive_bytes": archive_bytes, "duration_ms": dump_duration_ms,
                 "throughput_mib_s": run.dump_throughput_mib_s,
                 "checksum_sha256": checksum, "file_count": manifest["file_count"],
@@ -522,13 +539,12 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         _assert_not_cancelled(run_id)
         _verify_artifact(archive_path, artifact)
         with SessionLocal() as db:
-            run = db.get(MigrationRun, run_id)
-        stage_record = _stage_start(db, run, "restore")
-        restore_attempts = db.query(MigrationRunStage).filter(
-            MigrationRunStage.run_id == run_id,
-            MigrationRunStage.stage == "restore",
-            MigrationRunStage.status.in_(("interrupted", "failed", "cancelled")),
-        ).count()
+            restore_attempts = db.query(MigrationRunStage).filter(
+                MigrationRunStage.run_id == run_id,
+                MigrationRunStage.stage == "restore",
+                MigrationRunStage.status.in_(("interrupted", "failed", "cancelled")),
+            ).count()
+        stage_record = _start_stage(run_id, "restore")
         restore_options = RestoreOptions(
             archive_directory=archive_path,
             jobs=max(1, min(32, int(os.getenv("CONDUIT_PG_RESTORE_JOBS", "4")))),
@@ -561,7 +577,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                    duration_ms=restore_duration_ms, throughput_mib_s=run.restore_throughput_mib_s)
             db.commit()
             restore_rate = run.restore_throughput_mib_s
-        _stage_finish(db, run, stage_record, metrics={
+        _finish_stage(run_id, stage_record, metrics={
             "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
             "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
         })
