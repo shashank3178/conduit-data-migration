@@ -195,7 +195,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             WHERE c.relkind IN ('r', 'p')
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg_toast%'
-              AND NOT has_table_privilege(c.oid, 'SELECT')
+              AND CASE WHEN c.relkind IN ('r', 'p') THEN NOT has_table_privilege(c.oid, 'SELECT') ELSE false END
         """).fetchone()[0])
         unreadable_sequences = int(source.execute("""
             SELECT count(*) FROM pg_class c
