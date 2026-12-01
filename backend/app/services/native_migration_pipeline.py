@@ -552,10 +552,10 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 )
             source_major = preflight["source_server_version_num"] // 10000
             destination_major = preflight["destination_server_version_num"] // 10000
-            if _client_major(dump_client_version) < source_major:
-                raise ValueError("pg_dump client is older than the source PostgreSQL server; install a matching or newer client.")
-            if _client_major(restore_client_version) < destination_major:
-                raise ValueError("pg_restore client is older than the destination PostgreSQL server; install a matching or newer client.")
+            if _client_major(dump_client_version) != source_major:
+                raise ValueError("pg_dump client major version must match the source PostgreSQL server; install the matching client.")
+            if _client_major(restore_client_version) != destination_major:
+                raise ValueError("pg_restore client major version must match the destination PostgreSQL server; install the matching client.")
             preflight["pg_dump_version"] = dump_client_version
             preflight["pg_restore_version"] = restore_client_version
             _finish_stage(run_id, stage_record, metrics=preflight)
