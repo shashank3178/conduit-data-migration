@@ -1,9 +1,11 @@
 # ruff: noqa: I001 -- preserve explicit stdlib/third-party/project import sections
+import os
 import shutil
 import uuid
 
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 from app.services.postgres_archive import (
     DumpOptions,
@@ -22,17 +24,23 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
-    host = "127.0.0.1"
-    port = 5432
-    username = "conduit"
-    password = "conduit"
+    dsn = os.getenv("TEST_POSTGRES_DSN") or os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not dsn:
+        pytest.skip("Set TEST_POSTGRES_DSN or TEST_DATABASE_URL to run PostgreSQL integration tests.")
+    dsn = dsn.replace("postgresql+psycopg://", "postgresql://", 1)
+    connection = conninfo_to_dict(dsn)
+    host = connection.get("host") or "127.0.0.1"
+    port = int(connection.get("port") or 5432)
+    username = connection.get("user") or "postgres"
+    password = connection.get("password") or ""
+    sslmode = connection.get("sslmode") or "disable"
     suffix = uuid.uuid4().hex[:10]
     source_db = f"conduit_source_{suffix}"
     target_db = f"conduit_target_{suffix}"
 
     admin = psycopg.connect(
         host=host, port=port, dbname="postgres", user=username,
-        password=password, sslmode="disable", autocommit=True,
+        password=password, sslmode=sslmode, autocommit=True,
     )
     try:
         admin.execute(f'CREATE DATABASE "{source_db}"')
@@ -40,7 +48,7 @@ def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
 
         with psycopg.connect(
             host=host, port=port, dbname=source_db, user=username,
-            password=password, sslmode="disable",
+            password=password, sslmode=sslmode,
         ) as source:
             source.execute("CREATE SCHEMA sales")
             source.execute("CREATE TYPE sales.order_state AS ENUM ('new', 'paid')")
@@ -68,10 +76,10 @@ def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
         source_target = PostgreSQLTarget(host, port, source_db, username)
         target_target = PostgreSQLTarget(host, port, target_db, username)
         credentials_source = PostgreSQLCredentials(
-            host, port, source_db, username, password, sslmode="disable"
+            host, port, source_db, username, password, sslmode=sslmode
         )
         credentials_target = PostgreSQLCredentials(
-            host, port, target_db, username, password, sslmode="disable"
+            host, port, target_db, username, password, sslmode=sslmode
         )
         archive = tmp_path / "full-database-archive"
 
