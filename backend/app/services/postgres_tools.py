@@ -129,7 +129,7 @@ class PostgreSQLToolchain:
     restore_version: tuple[int, int, int]
 
 
-def resolve_postgres_toolchain(source_major: int, destination_major: int) -> PostgreSQLToolchain:
+def resolve_postgres_toolchain(source_major: int, destination_major: int, *, minimum_dump_major: int | None = None) -> PostgreSQLToolchain:
     if destination_major < source_major:
         raise PostgreSQLToolError(
             "Native pg_dump/pg_restore cannot perform a PostgreSQL major-version downgrade. "
@@ -145,7 +145,7 @@ def resolve_postgres_toolchain(source_major: int, destination_major: int) -> Pos
     ]
     pairs = []
     for dump_version, dump_path in dumps:
-        if not source_major <= dump_version[0] <= destination_major:
+        if not max(source_major, minimum_dump_major or source_major) <= dump_version[0] <= destination_major:
             continue
         for restore_version, restore_path in restores:
             if dump_version[0] <= restore_version[0] <= destination_major:
