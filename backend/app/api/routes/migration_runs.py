@@ -72,7 +72,9 @@ def start_run(
         run_id=run.id, event_type="run_queued",
         details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected), "conflict_policy": payload.conflict_policy,
                 "ownership_mode": payload.ownership_mode,
-                "privilege_mode": payload.privilege_mode,\n                "table_jobs": payload.table_jobs, "index_jobs": payload.index_jobs,\n                "split_tables_larger_than_bytes": payload.split_tables_larger_than_bytes},
+                "privilege_mode": payload.privilege_mode,
+                "table_jobs": payload.table_jobs, "index_jobs": payload.index_jobs,
+                "split_tables_larger_than_bytes": payload.split_tables_larger_than_bytes},
     ))
     db.commit()
     db.refresh(run)
