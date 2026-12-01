@@ -73,12 +73,8 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
 
   const refresh = useCallback(async (preferredId?: string) => {
     setError("");
-    const [latest, metrics] = await Promise.all([
-      listMigrationRuns(projectId, planId),
-      getMigrationPlanMetrics(projectId, planId),
-    ]);
+    const latest = await listMigrationRuns(projectId, planId);
     setRuns(latest);
-    setPlanMetrics(metrics);
     const chosen = latest.find((item) => item.id === (preferredId ?? selected?.id)) ?? latest[0];
     if (!chosen) {
       setSelected(null);
