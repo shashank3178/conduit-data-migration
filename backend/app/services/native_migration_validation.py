@@ -58,6 +58,13 @@ def _object_snapshot(conn) -> dict[str, dict]:
     because extension installation, not pg_dump object replay, owns them.
     """
     queries = {
+        "schema": """
+            SELECT n.nspname
+            FROM pg_namespace n
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+            ORDER BY 1
+        """,
         "relation": """
             SELECT n.nspname, c.relname, c.relkind, c.relpersistence,
                    COALESCE(parent_ns.nspname || '.' || parent.relname, '') AS parent
@@ -128,8 +135,36 @@ def _object_snapshot(conn) -> dict[str, dict]:
                    pg_get_functiondef(p.oid),p.prokind
             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+              AND p.prokind <> 'a'
               AND NOT EXISTS (SELECT 1 FROM pg_depend d
                 WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
+            ORDER BY 1,2,3
+        """,
+        "aggregate": """
+            SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),
+                   a.aggkind,a.aggnumdirectargs,a.aggtransfn::regprocedure::text,
+                   a.aggfinalfn::regprocedure::text,a.aggcombinefn::regprocedure::text,
+                   a.aggserialfn::regprocedure::text,a.aggdeserialfn::regprocedure::text,
+                   a.aggtranstype::regtype::text
+            FROM pg_aggregate a JOIN pg_proc p ON p.oid=a.aggfnoid
+            JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+              AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
+            ORDER BY 1,2,3
+        """,
+        "domain": """
+            SELECT n.nspname,t.typname,format_type(t.typbasetype,t.typtypmod),
+                   t.typnotnull,t.typdefault
+            FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+            WHERE t.typtype='d'
+              AND n.nspname NOT IN ('pg_catalog','information_schema')
+            ORDER BY 1,2
+        """,
+        "policy": """
+            SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check
+            FROM pg_policies
+            WHERE schemaname NOT IN ('pg_catalog','information_schema')
             ORDER BY 1,2,3
         """,
         "enum": """
@@ -163,10 +198,17 @@ def _object_snapshot(conn) -> dict[str, dict]:
         """,
     }
     result = {}
+    identity_columns = {
+        "schema": (0,), "relation": (0, 1, 2), "column": (0, 1, 2),
+        "constraint": (0, 1, 2), "index": (0, 1, 2), "view": (0, 1),
+        "routine": (0, 1, 2), "aggregate": (0, 1, 2), "domain": (0, 1),
+        "policy": (0, 1, 2), "enum": (0, 1, 2), "trigger": (0, 1, 2),
+        "extension": (0,), "sequence_definition": (0, 1),
+    }
     for kind, query in queries.items():
         for row in conn.execute(query).fetchall():
-            identity = f"{kind}:{_canonical(row[:3] if kind not in {'extension'} else row[:1])}"
-            result[identity] = list(row)
+            identity = _canonical([row[index] for index in identity_columns[kind]])
+            result[f"{kind}:{identity}"] = list(row)
     return result
 
 
