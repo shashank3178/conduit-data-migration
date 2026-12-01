@@ -271,6 +271,8 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
 
     passfile = _private_pgpass(source, target)
     env["PGPASSFILE"] = passfile
+    process = None
+    thread = None
     try:
         with log_path.open("a", encoding="utf-8") as log:
             process = subprocess.Popen(
@@ -329,6 +331,24 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
             thread.join(timeout=5)
             code = process.returncode
     finally:
+        if process is not None and process.poll() is None:
+            try:
+                if os.name == "nt":
+                    process.terminate()
+                else:
+                    os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    if os.name == "nt":
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        if thread is not None:
+            thread.join(timeout=5)
         try:
             os.unlink(passfile)
         except FileNotFoundError:
