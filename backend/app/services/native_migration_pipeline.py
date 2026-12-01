@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import time
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -337,20 +338,32 @@ def _archive_manifest(path: Path, cancel_check=None) -> tuple[int, str, dict]:
     if not files:
         raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
 
+    cancel_state = {"last_check": 0.0, "cancelled": False}
+    cancel_lock = threading.Lock()
+
+    def should_cancel() -> bool:
+        if not cancel_check:
+            return False
+        now = time.monotonic()
+        if now - cancel_state["last_check"] >= 5:
+            with cancel_lock:
+                now = time.monotonic()
+                if now - cancel_state["last_check"] >= 5:
+                    cancel_state["cancelled"] = bool(cancel_check())
+                    cancel_state["last_check"] = now
+        return cancel_state["cancelled"]
+
     def hash_file(file_path: Path) -> tuple[str, int, str]:
-        if cancel_check and cancel_check():
+        if should_cancel():
             raise PostgreSQLToolCancelled("Archive processing was cancelled.")
         file_hash = hashlib.sha256()
         size = 0
-        last_cancel_check = time.monotonic()
         with file_path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
                 size += len(chunk)
                 file_hash.update(chunk)
-                if cancel_check and time.monotonic() - last_cancel_check >= 5:
-                    if cancel_check():
-                        raise PostgreSQLToolCancelled("Archive processing was cancelled.")
-                    last_cancel_check = time.monotonic()
+                if should_cancel():
+                    raise PostgreSQLToolCancelled("Archive processing was cancelled.")
         return file_path.relative_to(path).as_posix(), size, file_hash.hexdigest()
 
     workers = max(1, min(16, int(os.getenv("CONDUIT_ARTIFACT_CHECKSUM_WORKERS", "4"))))
