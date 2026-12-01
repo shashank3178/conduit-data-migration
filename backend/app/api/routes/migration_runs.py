@@ -109,9 +109,16 @@ def get_run_pipeline(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUI
     stages = db.query(MigrationRunStage).filter_by(run_id=run.id).order_by(
         MigrationRunStage.created_at.asc()
     ).all()
+    queued_event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="run_queued"
+    ).order_by(MigrationRunEvent.created_at.asc()).first()
+    restore_policies = (queued_event.details or {}) if queued_event else {}
     artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
     return {
         "pipeline_version": run.pipeline_version,
+        "conflict_policy": restore_policies.get("conflict_policy", "fail"),
+        "ownership_mode": restore_policies.get("ownership_mode", "current_user"),
+        "privilege_mode": restore_policies.get("privilege_mode", "omit"),
         "stage": run.stage,
         "validation_status": run.validation_status,
         "mismatch_rows": run.mismatch_rows,
