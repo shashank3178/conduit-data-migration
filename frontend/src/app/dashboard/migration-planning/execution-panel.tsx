@@ -215,7 +215,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
     </div>
 
     <div className="flex flex-wrap items-center gap-2">
-      <button disabled={busy || !planStatus === "ready"} onClick={start}
+      <button disabled={busy || planStatus !== "ready"} onClick={start}
         className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
         Queue native migration
       </button>
