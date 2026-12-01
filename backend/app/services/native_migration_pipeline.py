@@ -520,6 +520,117 @@ def _build_restore_toc_list(
     return toc_path
 
 
+def _catalog_snapshot(record: DatabaseConnection) -> dict[str, set[tuple]]:
+    """Return a bounded catalog-only signature; no table data is scanned."""
+    with psycopg.connect(
+        host=record.host, port=record.port, dbname=record.database,
+        user=record.username, password=decrypt_password(record.password_encrypted),
+        sslmode=record.sslmode, connect_timeout=10,
+        application_name="Conduit native structural validation",
+    ) as connection:
+        relations = {
+            tuple(row) for row in connection.execute("""
+                SELECT n.nspname, c.relname, c.relkind
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'i', 'I')
+                  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_class'::regclass
+                      AND d.objid = c.oid AND d.deptype = 'e'
+                  )
+            """).fetchall()
+        }
+        columns = {
+            tuple(row) for row in connection.execute("""
+                SELECT n.nspname, c.relname, a.attname, a.attnum,
+                       format_type(a.atttypid, a.atttypmod),
+                       a.attnotnull, a.attgenerated, a.attidentity
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE a.attnum > 0 AND NOT a.attisdropped
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+            """).fetchall()
+        }
+        constraints = {
+            tuple(row) for row in connection.execute("""
+                SELECT n.nspname, c.relname, con.conname, con.contype
+                FROM pg_constraint con
+                JOIN pg_class c ON c.oid = con.conrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+            """).fetchall()
+        }
+        routines = {
+            tuple(row) for row in connection.execute("""
+                SELECT n.nspname, p.proname,
+                       pg_get_function_identity_arguments(p.oid), p.prokind
+                FROM pg_proc p
+                JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_proc'::regclass
+                      AND d.objid = p.oid AND d.deptype = 'e'
+                  )
+            """).fetchall()
+        }
+        types = {
+            tuple(row) for row in connection.execute("""
+                SELECT n.nspname, t.typname, t.typtype
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND t.typtype IN ('c', 'd', 'e', 'r')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_type'::regclass
+                      AND d.objid = t.oid AND d.deptype = 'e'
+                  )
+            """).fetchall()
+        }
+    return {
+        "relations": relations,
+        "columns": columns,
+        "constraints": constraints,
+        "routines": routines,
+        "types": types,
+    }
+
+
+def _validate_restored_database(
+    source_record: DatabaseConnection, destination_record: DatabaseConnection
+) -> dict:
+    """Verify that every source catalog signature exists at the destination."""
+    source = _catalog_snapshot(source_record)
+    destination = _catalog_snapshot(destination_record)
+    missing = {
+        category: sorted(source[category] - destination[category])
+        for category in source
+        if source[category] - destination[category]
+    }
+    metrics = {
+        "source_object_counts": {key: len(value) for key, value in source.items()},
+        "destination_object_counts": {key: len(value) for key, value in destination.items()},
+        "missing_object_counts": {key: len(value) for key, value in missing.items()},
+        "structural_validation": "passed" if not missing else "failed",
+    }
+    if missing:
+        summary = ", ".join(f"{key}={len(value)}" for key, value in metrics["missing_object_counts"].items() if value)
+        examples = next(iter(missing.values()))[:5]
+        raise ValueError(
+            f"Post-restore structural validation found missing or incompatible catalog objects ({summary}). "
+            f"Examples: {examples}"
+        )
+    return metrics
+
+
 def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTable]:
     candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
         MigrationPlanTable.source_schema, MigrationPlanTable.source_table
@@ -586,17 +697,19 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             completed_restore = db.query(MigrationRunStage).filter_by(
                 run_id=run.id, stage="restore", status="completed"
             ).order_by(MigrationRunStage.created_at.desc()).first()
+            completed_validation = db.query(MigrationRunStage).filter_by(
+                run_id=run.id, stage="validation", status="completed"
+            ).order_by(MigrationRunStage.created_at.desc()).first()
             restore_recovery = db.query(MigrationRunStage).filter(
                 MigrationRunStage.run_id == run.id,
                 MigrationRunStage.stage == "restore",
                 MigrationRunStage.status.in_(["failed", "interrupted", "running"]),
-            ).count() > 0
-            if completed_restore:
-                # Worker died after persisting restore completion but before
-                # finalizing the parent run row.
+            ).count() > 0 or bool(completed_restore and not completed_validation)
+            if completed_restore and completed_validation:
+                # Recover a crash after both restore and validation were committed.
                 run.status = "completed"
                 run.stage = "restore_complete"
-                run.validation_status = "pending"
+                run.validation_status = "passed"
                 run.finished_at = run.finished_at or datetime.now(UTC)
                 run.heartbeat_at = datetime.now(UTC)
                 db.commit()
@@ -815,15 +928,32 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         _finish_stage(run_id, stage_record, metrics={
             "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
             "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
+            "effective_parallel_jobs": restore_jobs,
+            "scoped_cleanup": bool(conflict_policy == "replace" or restore_recovery),
+            "ownership_mode": ownership_mode,
+            "privilege_mode": privilege_mode,
         })
+
+        stage_record = _start_stage(run_id, "validation")
+        try:
+            validation_metrics = _validate_restored_database(source_record, destination_record)
+        except Exception as validation_error:
+            with SessionLocal() as db:
+                run = db.get(MigrationRun, run_id)
+                run.validation_status = "failed"
+                _event(db, run, "validation_finished", status="failed", error=str(validation_error)[:1000])
+                db.commit()
+            raise
+        _finish_stage(run_id, stage_record, metrics=validation_metrics)
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             run.status = "completed"
             run.stage = "restore_complete"
-            run.validation_status = "pending"
+            run.validation_status = "passed"
             run.finished_at = datetime.now(UTC)
             run.stage_finished_at = run.finished_at
             run.heartbeat_at = run.finished_at
+            _event(db, run, "validation_finished", status="passed", metrics=validation_metrics)
             db.commit()
     except Exception as exc:
         logger.exception("Native migration run %s failed", run_id)
