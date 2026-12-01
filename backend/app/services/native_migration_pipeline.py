@@ -237,8 +237,12 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                             AND d.objid = p.oid AND d.deptype = 'e'
                         ))
                    )::bigint,
-                   has_database_privilege(current_user, current_database(), 'CREATE')
+                   has_database_privilege(current_user, current_database(), 'CREATE'),
+                   has_schema_privilege(current_user, 'public', 'CREATE')
         """).fetchone()
+        installed_extensions = dict(destination.execute(
+            "SELECT extname, extversion FROM pg_extension ORDER BY extname"
+        ).fetchall())
         available_extensions = {}
         for extension_name, extension_version in destination.execute(
             "SELECT name, version FROM pg_available_extension_versions"
@@ -262,12 +266,17 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         )
     if not destination_info[5]:
         raise ValueError("Destination role requires CREATE privilege on the target database.")
-    missing_extensions = [
-        f"{name} ({version})" for name, version in source_extensions.items()
-        if version not in available_extensions.get(name, set())
-    ]
-    if missing_extensions:
-        raise ValueError("Destination server is missing compatible PostgreSQL extensions: " + ", ".join(missing_extensions))
+    incompatible_extensions = []
+    for name, version in source_extensions.items():
+        installed_version = installed_extensions.get(name)
+        if installed_version and installed_version != version:
+            incompatible_extensions.append(f"{name} installed={installed_version}, source={version}")
+        elif not installed_version and version not in available_extensions.get(name, set()):
+            incompatible_extensions.append(f"{name} ({version}) unavailable")
+    if incompatible_extensions:
+        raise ValueError("Destination server lacks compatible PostgreSQL extensions: " + ", ".join(incompatible_extensions))
+    if not destination_info[6]:
+        raise ValueError("Destination role requires CREATE privilege on the public schema.")
     if destination_info[4] > 0:
         raise ValueError(
             "The destination database is not empty. The native restore pipeline currently requires a fresh target database; "
@@ -289,6 +298,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_foreign_tables": foreign_tables,
         "source_extensions": source_extensions,
         "destination_create_privilege": bool(destination_info[5]),
+        "destination_public_schema_create_privilege": bool(destination_info[6]),
     }
 
 
