@@ -492,7 +492,11 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         _check_pgcopydb_server_compatibility(version, source_major, target_major)
         compatibility = "same-major" if source_major == target_major else "forward-cross-major"
         extensions = _extension_report(source, target)
-        roles = _role_compatibility_report(\n            source, target, options.get("ownership_mode", "current_user"),\n            options.get("privilege_mode", "omit"),\n        )\n        src_capacity = _capacity(source)
+        roles = _role_compatibility_report(
+            source, target, options.get("ownership_mode", "current_user"),
+            options.get("privilege_mode", "omit"),
+        )
+        src_capacity = _capacity(source)
         dst_capacity = _capacity(target)
         preflight = {
             "pgcopydb_version": version, "source_server_version_num": source_version,
