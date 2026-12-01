@@ -25,9 +25,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
-    dsn = os.getenv("TEST_POSTGRES_DSN") or os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    dsn = os.getenv("TEST_POSTGRES_DSN") or os.getenv("TEST_DATABASE_URL")
     if not dsn:
-        pytest.skip("Set TEST_POSTGRES_DSN or TEST_DATABASE_URL to run PostgreSQL integration tests.")
+        pytest.skip("Set a dedicated TEST_POSTGRES_DSN or TEST_DATABASE_URL with CREATEDB privileges; DATABASE_URL is intentionally never used.")
     dsn = dsn.replace("postgresql+psycopg://", "postgresql://", 1)
     connection = conninfo_to_dict(dsn)
     host = connection.get("host") or "127.0.0.1"
