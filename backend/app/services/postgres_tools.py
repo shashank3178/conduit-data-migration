@@ -1,7 +1,9 @@
 """Safe subprocess boundary for PostgreSQL native client tools."""
 from __future__ import annotations
 
+import glob
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -42,18 +44,130 @@ class ToolResult:
     stderr_tail: str
 
 
-def resolve_postgres_tool(name: str) -> str:
+def _candidate_tool_paths(name: str) -> list[str]:
+    executable_name = f"{name}.exe" if os.name == "nt" else name
+    candidates: list[str] = []
+    configured = os.getenv("CONDUIT_PG_BIN_DIRS", "")
+    for directory in configured.split(os.pathsep):
+        if directory:
+            candidates.append(str(Path(directory) / executable_name))
+    single = os.getenv("CONDUIT_PG_BIN_DIR")
+    if single:
+        candidates.append(str(Path(single) / executable_name))
+    if os.name == "nt":
+        roots = [
+            os.getenv("ProgramFiles", r"C:\\Program Files"),
+            os.getenv("ProgramFiles(x86)", r"C:\\Program Files (x86)"),
+        ]
+        for root in roots:
+            candidates.extend(glob.glob(str(Path(root) / "PostgreSQL" / "*" / "bin" / executable_name)))
+    else:
+        candidates.extend(glob.glob(f"/usr/lib/postgresql/*/bin/{executable_name}"))
+        candidates.extend(glob.glob(f"/usr/local/pgsql*/bin/{executable_name}"))
+    path_candidate = shutil.which(name)
+    if path_candidate:
+        candidates.append(path_candidate)
+    # Preserve preference order while removing duplicate executable paths.
+    return list(dict.fromkeys(str(Path(item).resolve()) for item in candidates if Path(item).is_file()))
+
+
+def _client_version(executable: str) -> tuple[int, int, int]:
+    try:
+        result = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=8, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PostgreSQLToolError(
+            f"Unable to inspect PostgreSQL client binary {Path(executable).name}."
+        ) from exc
+    match = re.search(r"\\b(\\d+)\\.(\\d+)(?:\\.(\\d+))?", result.stdout or result.stderr)
+    if not match:
+        match = re.search(r"\\b(\\d+)(?:\\.(\\d+))?", result.stdout or result.stderr)
+    if not match:
+        raise PostgreSQLToolError(f"Could not parse PostgreSQL client version for {Path(executable).name}.")
+    major = int(match.group(1))
+    minor = int(match.group(2) or 0)
+    patch = int(match.group(3) or 0)
+    # PostgreSQL 10+ uses a single-number major version.
+    return major, minor, patch
+
+
+def resolve_postgres_tool(name: str, *, minimum_major: int | None = None) -> str:
     if name not in {"pg_dump", "pg_restore", "pg_isready", "psql"}:
         raise ValueError(f"Unsupported PostgreSQL tool: {name}")
-    bin_dir = os.getenv("CONDUIT_PG_BIN_DIR")
-    executable_name = f"{name}.exe" if os.name == "nt" else name
-    candidate = Path(bin_dir) / executable_name if bin_dir else None
-    resolved = str(candidate) if candidate and candidate.is_file() else shutil.which(name)
-    if not resolved:
+    candidates = _candidate_tool_paths(name)
+    if not candidates:
         raise PostgreSQLToolError(
-            f"{name} was not found. Install PostgreSQL client tools or configure CONDUIT_PG_BIN_DIR."
+            f"{name} was not found. Install PostgreSQL client tools or configure "
+            "CONDUIT_PG_BIN_DIR / CONDUIT_PG_BIN_DIRS."
         )
-    return resolved
+    compatible: list[tuple[tuple[int, int, int], str]] = []
+    for candidate in candidates:
+        version = _client_version(candidate)
+        if minimum_major is None or version[0] >= minimum_major:
+            compatible.append((version, candidate))
+    if not compatible:
+        found = ", ".join(
+            f"{Path(path).parent.name} ({_client_version(path)[0]})" for path in candidates
+        )
+        requirement = f" at least PostgreSQL {minimum_major}" if minimum_major is not None else ""
+        raise PostgreSQLToolError(
+            f"No compatible {name} binary{requirement} was found. Available: {found}. "
+            "Install a compatible PostgreSQL client or configure CONDUIT_PG_BIN_DIRS."
+        )
+    # Prefer the lowest compatible major to avoid generating newer archive/SQL
+    # features than the destination server can consume.
+    return min(compatible, key=lambda item: (item[0], candidates.index(item[1])))[1]
+
+
+@dataclass(frozen=True)
+class PostgreSQLToolchain:
+    pg_dump: str
+    pg_restore: str
+    dump_version: tuple[int, int, int]
+    restore_version: tuple[int, int, int]
+
+
+def resolve_postgres_toolchain(source_major: int, destination_major: int) -> PostgreSQLToolchain:
+    if destination_major < source_major:
+        raise PostgreSQLToolError(
+            "Native pg_dump/pg_restore cannot perform a PostgreSQL major-version downgrade. "
+            "Use a logical migration engine for downgrade or type transformations."
+        )
+    dumps = [
+        ( _client_version(path), path)
+        for path in _candidate_tool_paths("pg_dump")
+    ]
+    restores = [
+        (_client_version(path), path)
+        for path in _candidate_tool_paths("pg_restore")
+    ]
+    pairs = []
+    for dump_version, dump_path in dumps:
+        if not source_major <= dump_version[0] <= destination_major:
+            continue
+        for restore_version, restore_path in restores:
+            if dump_version[0] <= restore_version[0] <= destination_major:
+                pairs.append((dump_version, restore_version, dump_path, restore_path))
+    if not pairs:
+        dump_found = sorted({version[0] for version, _ in dumps})
+        restore_found = sorted({version[0] for version, _ in restores})
+        raise PostgreSQLToolError(
+            "No compatible PostgreSQL client pair is installed for "
+            f"source major {source_major} and destination major {destination_major}. "
+            f"pg_dump majors found: {dump_found or 'none'}; "
+            f"pg_restore majors found: {restore_found or 'none'}. "
+            "Install matching or intermediate client binaries, or configure "
+            "CONDUIT_PG_BIN_DIRS with multiple PostgreSQL bin directories."
+        )
+    dump_version, restore_version, dump_path, restore_path = min(
+        pairs, key=lambda item: (item[0], item[1])
+    )
+    return PostgreSQLToolchain(
+        pg_dump=dump_path, pg_restore=restore_path,
+        dump_version=dump_version, restore_version=restore_version,
+    )
 
 
 def _pgpass_escape(value: str) -> str:
@@ -112,9 +226,10 @@ def run_postgres_tool(
     stderr_limit: int = 8000,
     cancel_check: Callable[[], bool] | None = None,
     poll_seconds: float = 1.0,
+    executable: str | None = None,
 ) -> ToolResult:
     """Run a PostgreSQL CLI with private pgpass, timeout and process cancellation."""
-    executable = resolve_postgres_tool(tool)
+    executable = executable or resolve_postgres_tool(tool)
     command = [executable, *map(str, arguments)]
     env = os.environ.copy()
     env.pop("PGPASSWORD", None)
