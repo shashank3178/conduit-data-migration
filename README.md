@@ -2,7 +2,7 @@
 
 CONDUIT is a PostgreSQL-to-PostgreSQL migration workbench using Next.js 15, React 19, Tailwind, FastAPI, SQLAlchemy, Psycopg 3, and PostgreSQL. Its workflow is **projects → database connections → discovery → migration planning → preflight → pg_dump → durable archive → pg_restore → validation**.
 
-> Implemented: authenticated projects, Fernet-encrypted connections, catalog discovery, migration planning, and a durable PostgreSQL-native pg_dump/pg_restore worker pipeline. Native runs persist stage attempts, heartbeats, checksummed directory archives, dump/restore metrics, and failure diagnostics in metadata PostgreSQL. Historical row-copy runs remain readable and are dispatched through the legacy executor; all newly created runs use the native archive pipeline.
+> Implemented: authenticated projects, Fernet-encrypted connections, catalog discovery, migration planning, and a durable PostgreSQL-native pg_dump/pg_restore worker pipeline. Native runs persist stage attempts, heartbeats, checksummed directory archives, dump/restore metrics, and failure diagnostics in metadata PostgreSQL. Historical row-copy records remain readable, but queued legacy jobs are marked failed with an explicit retirement message; all newly created runs use the native archive pipeline.
 
 ## Architecture
 
@@ -159,6 +159,7 @@ Swagger Authorize: Bearer <access-token>. Do not paste real tokens into chat, so
 | Plan/mapping/validation | backend/app/services/migration_plan_service.py |
 | Type allow-list and DDL | backend/app/services/migration_ddl.py |
 | Native dump / artifact / restore pipeline | backend/app/services/native_migration_pipeline.py; postgres_tools.py; postgres_archive.py |
+| Durable queue lease / recovery | backend/app/services/migration_queue.py |
 | Durable worker dispatch and stage heartbeat | backend/app/worker.py |
 | Native pipeline state models / Alembic revision | backend/app/models/migration_pipeline.py; backend/migrations/versions/a9b7c4d2e610_native_dump_restore_pipeline.py |
 | Run/checkpoint/error/event models | backend/app/models/migration_run.py; backend/migrations/versions/f6a1b2c3d4e5_phase6_reliability.py |
