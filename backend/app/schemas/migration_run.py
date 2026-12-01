@@ -74,7 +74,7 @@ class MigrationRunResponse(BaseModel):
     finished_at: datetime | None
     created_at: datetime
 
-    pipeline_version: str = "row_copy"
+    pipeline_version: str = "pg_dump_restore_v1"
     stage: str = "queued"
     stage_attempt: int = 0
     source_size_bytes: int = 0
