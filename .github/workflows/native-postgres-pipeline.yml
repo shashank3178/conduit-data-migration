@@ -59,6 +59,8 @@ jobs:
           app/services/migration_plan_service.py
       - name: Apply native pipeline migration branch
         run: alembic upgrade a9b7c4d2e610
+      - name: Install PostgreSQL client tools
+        run: sudo apt-get update -qq && sudo apt-get install -y postgresql-client
       - name: Run backend tests
         run: pytest -q
       - uses: actions/setup-node@v4
