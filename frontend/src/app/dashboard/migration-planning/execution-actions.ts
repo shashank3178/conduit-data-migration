@@ -35,6 +35,13 @@ export async function cancelMigrationRun(projectId: string, planId: string, runI
   return apiRequest<any>(`/projects/${projectId}/migration-plans/${planId}/runs/${runId}/cancel`, await token(), { method: "POST" });
 }
 
+export async function getMigrationRunPipeline(projectId: string, planId: string, runId: string) {
+  return apiRequest<any>(
+    `/projects/${projectId}/migration-plans/${planId}/runs/${runId}/pipeline`,
+    await token(),
+    { cache: "no-store" },
+  );
+}
 export async function getMigrationRunEvents(projectId: string, planId: string, runId: string) {
   return apiRequest<any[]>(`/projects/${projectId}/migration-plans/${planId}/runs/${runId}/events`, await token(), { cache: "no-store" });
 }
