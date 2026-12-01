@@ -596,13 +596,13 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
                 "verified_on_resume": True,
             })
             stage_record = None
+        stage_record = _start_stage(run_id, "restore")
         with SessionLocal() as db:
             restore_attempts = db.query(MigrationRunStage).filter(
                 MigrationRunStage.run_id == run_id,
                 MigrationRunStage.stage == "restore",
                 MigrationRunStage.status.in_(("interrupted", "failed", "cancelled")),
             ).count()
-        stage_record = _start_stage(run_id, "restore")
         restore_options = RestoreOptions(
             archive_directory=archive_path,
             jobs=restore_jobs,
