@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from app.db.session import SessionLocal
 from app.models.migration_run import MigrationRun
 from app.models.migration_pipeline import MigrationRunStage
-from app.services.migration_execution import claim_next_run, execute_run, recover_stale_runs
+from app.services.migration_queue import claim_next_run, recover_stale_runs, fail_retired_legacy_run
 from app.services.native_migration_pipeline import execute_native_run, PIPELINE_VERSION
 
 _shutdown = False
@@ -51,7 +51,10 @@ def _execute_claimed(run_id, worker_id):
         if pipeline_version == PIPELINE_VERSION:
             execute_native_run(run_id, worker_id=worker_id)
         else:
-            execute_run(run_id, worker_id=worker_id)
+            # The old row-copy engine is no longer an execution option. Existing
+            # historical runs remain queryable, but queued legacy jobs must be
+            # recreated as native archive runs.
+            fail_retired_legacy_run(run_id)
     finally:
         stop_event.set()
         heartbeat.join(timeout=2)
