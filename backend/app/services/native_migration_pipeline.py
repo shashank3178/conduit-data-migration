@@ -505,7 +505,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         restore_attempts = db.query(MigrationRunStage).filter(
             MigrationRunStage.run_id == run_id,
             MigrationRunStage.stage == "restore",
-            MigrationRunStage.status.in_(("interrupted", "failed")),
+            MigrationRunStage.status.in_(("interrupted", "failed", "cancelled")),
         ).count()
         restore_options = RestoreOptions(
             archive_directory=archive_path,
