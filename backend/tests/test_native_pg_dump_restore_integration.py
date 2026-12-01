@@ -106,7 +106,7 @@ def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
 
         with psycopg.connect(
             host=host, port=port, dbname=target_db, user=username,
-            password=password, sslmode="disable",
+            password=password, sslmode=sslmode,
         ) as target:
             rows = target.execute(
                 "SELECT id, state::text, amount FROM sales.orders ORDER BY id"
