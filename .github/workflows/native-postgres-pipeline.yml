@@ -69,9 +69,9 @@ jobs:
       - name: Benchmark complete native pipeline at smoke-test scales
         run: >-
           python scripts/benchmark_native_pipeline.py
-          --rows 10000,50000
-          --payload-bytes 128
-          --chunk-rows 10000
+          --rows 100000,500000,1000000
+          --payload-bytes 512
+          --chunk-rows 100000
           --output benchmark-results.json
       - uses: actions/upload-artifact@v4
         with:
