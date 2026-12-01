@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -13,10 +15,18 @@ from app.api.routes import (
     users,
 )
 from app.core.config import settings
+from app.db.migrations import ensure_database_schema
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_database_schema()
+    yield
 
 app = FastAPI(
     title=settings.app_name,
     version="0.6.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
