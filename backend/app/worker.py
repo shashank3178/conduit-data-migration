@@ -13,6 +13,7 @@ from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
 from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
 from app.services.native_migration_pipeline import PIPELINE_VERSION, execute_native_run
+from app.services.native_migration_validation import execute_native_validation, process_pending_validations
 
 _shutdown = False
 
@@ -50,6 +51,10 @@ def _execute_claimed(run_id, worker_id):
             pipeline_version = run.pipeline_version if run else None
         if pipeline_version == PIPELINE_VERSION:
             execute_native_run(run_id, worker_id=worker_id)
+            # Validation is an independent post-restore stage. It does not
+            # change the restore outcome, but it must finish before reporting
+            # the run as fully validated.
+            execute_native_validation(run_id, worker_id=worker_id)
         else:
             # The old row-copy engine is no longer an execution option. Existing
             # historical runs remain queryable, but queued legacy jobs must be
@@ -68,6 +73,7 @@ def main():
     stale_seconds = max(60, int(os.getenv("CONDUIT_WORKER_STALE_SECONDS", "1800")))
     concurrency = max(1, min(32, int(os.getenv("CONDUIT_WORKER_CONCURRENCY", "1"))))
     last_recovery = 0.0
+    last_validation_scan = 0.0
 
     # Every run owns independent PostgreSQL client processes and short-lived
     # metadata sessions. SKIP LOCKED coordinates this pool with other workers.
@@ -87,6 +93,10 @@ def main():
             if now - last_recovery >= 30:
                 recover_stale_runs(stale_after_seconds=stale_seconds)
                 last_recovery = now
+
+            if now - last_validation_scan >= 30 and len(active) < concurrency and not _shutdown:
+                active.add(pool.submit(process_pending_validations, 1, worker_id))
+                last_validation_scan = now
 
             while len(active) < concurrency and not _shutdown:
                 run_id = claim_next_run(worker_id=worker_id)
