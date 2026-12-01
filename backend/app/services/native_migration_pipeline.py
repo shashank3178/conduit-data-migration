@@ -206,6 +206,11 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         source_extensions = dict(source.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
+        source_capacity = source.execute("""
+            SELECT current_setting('max_connections')::int,
+                   (SELECT count(*)::int FROM pg_stat_activity),
+                   current_setting('superuser_reserved_connections')::int
+        """).fetchone()
 
 
     with psycopg.connect(
@@ -265,6 +270,11 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             "SELECT name, version FROM pg_available_extension_versions"
         ).fetchall():
             available_extensions.setdefault(extension_name, set()).add(extension_version)
+        destination_capacity = destination.execute("""
+            SELECT current_setting('max_connections')::int,
+                   (SELECT count(*)::int FROM pg_stat_activity),
+                   current_setting('superuser_reserved_connections')::int
+        """).fetchone()
 
     if source_info[0] // 10000 != destination_info[0] // 10000:
         raise ValueError("Source and destination PostgreSQL major versions must match for this initial native pipeline.")
@@ -316,6 +326,8 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_extensions": source_extensions,
         "destination_create_privilege": bool(destination_info[5]),
         "destination_public_schema_create_privilege": bool(destination_info[6]),
+        "source_connections_free": max(0, source_capacity[0] - source_capacity[1] - source_capacity[2]),
+        "destination_connections_free": max(0, destination_capacity[0] - destination_capacity[1] - destination_capacity[2]),
     }
 
 
@@ -389,6 +401,8 @@ def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, ru
 def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
     """Execute or resume a native pipeline run using its durable artifact checkpoint."""
     stage_record = None
+    dump_jobs = max(1, min(32, int(os.getenv("CONDUIT_PG_DUMP_JOBS", "4"))))
+    restore_jobs = max(1, min(32, int(os.getenv("CONDUIT_PG_RESTORE_JOBS", "4"))))
     try:
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
@@ -456,6 +470,16 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             preflight = _preflight(source_record, destination_record)
             free_bytes = shutil.disk_usage(_artifact_root()).free
             preflight["artifact_storage_free_bytes"] = free_bytes
+            if preflight["source_connections_free"] < dump_jobs + 1:
+                raise ValueError(
+                    f"Source has only {preflight['source_connections_free']} free connections; "
+                    f"parallel pg_dump requires at least {dump_jobs + 1}."
+                )
+            if preflight["destination_connections_free"] < restore_jobs:
+                raise ValueError(
+                    f"Destination has only {preflight['destination_connections_free']} free connections; "
+                    f"parallel pg_restore requires {restore_jobs}."
+                )
             if free_bytes < preflight["source_size_bytes"]:
                 raise ValueError(
                     "Artifact storage free space is smaller than the source database footprint; "
@@ -502,7 +526,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             started = time.monotonic()
             dump_options = DumpOptions(
                 archive_directory=archive_path,
-                jobs=max(1, min(32, int(os.getenv("CONDUIT_PG_DUMP_JOBS", "4")))),
+                jobs=dump_jobs,
             )
             _run_tool("pg_dump", build_pg_dump_args(source_target, dump_options), source_credentials, run_id)
             dump_duration_ms = max(1, round((time.monotonic() - started) * 1000))
@@ -547,7 +571,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         stage_record = _start_stage(run_id, "restore")
         restore_options = RestoreOptions(
             archive_directory=archive_path,
-            jobs=max(1, min(32, int(os.getenv("CONDUIT_PG_RESTORE_JOBS", "4")))),
+            jobs=restore_jobs,
             no_owner=True,
             no_acl=True,
             # A retry can encounter objects partially created by the previous
