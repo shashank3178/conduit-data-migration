@@ -169,6 +169,12 @@ def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: 
 
 
 def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection) -> dict:
+    conflict_policy = os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail").strip().lower()
+    if conflict_policy not in {"fail", "replace"}:
+        raise ValueError(
+            "CONDUIT_RESTORE_CONFLICT_POLICY must be 'fail' or 'replace'. "
+            "Dependency-safe 'skip' is not implemented."
+        )
     if source_record.id == destination_record.id:
         raise ValueError("Source and destination connections must be different.")
     if (
