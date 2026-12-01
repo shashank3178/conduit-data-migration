@@ -73,7 +73,11 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   const [planMetrics, setPlanMetrics] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [engine, setEngine] = useState<"pg_dump_restore_v1" | "pgcopydb_stream_v1">("pg_dump_restore_v1");\n  const [tableJobs, setTableJobs] = useState(0);\n  const [indexJobs, setIndexJobs] = useState(0);\n  const [splitThreshold, setSplitThreshold] = useState(10);\n  const [conflictPolicy, setConflictPolicy] = useState<"fail" | "replace">("fail");
+  const [engine, setEngine] = useState<"pg_dump_restore_v1" | "pgcopydb_stream_v1">("pg_dump_restore_v1");
+  const [tableJobs, setTableJobs] = useState(0);
+  const [indexJobs, setIndexJobs] = useState(0);
+  const [splitThreshold, setSplitThreshold] = useState(10);
+  const [conflictPolicy, setConflictPolicy] = useState<"fail" | "replace">("fail");
   const [ownershipMode, setOwnershipMode] = useState<"current_user" | "preserve">("current_user");
   const [privilegeMode, setPrivilegeMode] = useState<"omit" | "preserve">("omit");
 
@@ -195,7 +199,8 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
   }
 
   const sourceDatabaseBytes = planMetrics?.source?.physical_bytes ?? 0;
-  const preflightMetrics = pipeline?.stages?.find((stage: any) => ["preflight", "pgcopydb_preflight"].includes(stage.stage) && stage.status === "completed")?.metrics;\n  const pgcopydbStage = pipeline?.stages?.find((stage: any) => stage.stage === "pgcopydb_clone");
+  const preflightMetrics = pipeline?.stages?.find((stage: any) => ["preflight", "pgcopydb_preflight"].includes(stage.stage) && stage.status === "completed")?.metrics;
+  const pgcopydbStage = pipeline?.stages?.find((stage: any) => stage.stage === "pgcopydb_clone");
 
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
@@ -247,7 +252,19 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
           <option value="preserve">Preserve source grants</option>
         </select>
       </label>
-      {engine === "pgcopydb_stream_v1" && <div className="sm:col-span-3 grid gap-3 rounded-md bg-slate-50 p-3 sm:grid-cols-3">\n        <label className="text-xs font-medium text-slate-700">Table COPY jobs (0 = adaptive)\n          <input type="number" min="0" max="64" value={tableJobs} onChange={(event) => setTableJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <label className="text-xs font-medium text-slate-700">Index jobs (0 = adaptive)\n          <input type="number" min="0" max="64" value={indexJobs} onChange={(event) => setIndexJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <label className="text-xs font-medium text-slate-700">Split tables larger than (GiB)\n          <input type="number" min="0" max="1024" step="1" value={splitThreshold} onChange={(event) => setSplitThreshold(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />\n        </label>\n        <p className="sm:col-span-3 text-xs text-slate-600">pgcopydb streams table data directly between servers, creates indexes concurrently and splits oversized tables into independent COPY ranges. A zero split threshold disables same-table splitting.</p>\n      </div>}\n      {conflictPolicy === "replace" && <p className="sm:col-span-3 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+      {engine === "pgcopydb_stream_v1" && <div className="sm:col-span-3 grid gap-3 rounded-md bg-slate-50 p-3 sm:grid-cols-3">
+        <label className="text-xs font-medium text-slate-700">Table COPY jobs (0 = adaptive)
+          <input type="number" min="0" max="64" value={tableJobs} onChange={(event) => setTableJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />
+        </label>
+        <label className="text-xs font-medium text-slate-700">Index jobs (0 = adaptive)
+          <input type="number" min="0" max="64" value={indexJobs} onChange={(event) => setIndexJobs(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />
+        </label>
+        <label className="text-xs font-medium text-slate-700">Split tables larger than (GiB)
+          <input type="number" min="0" max="1024" step="1" value={splitThreshold} onChange={(event) => setSplitThreshold(Number(event.target.value))} className="mt-1 w-full rounded-md border p-2 text-sm" />
+        </label>
+        <p className="sm:col-span-3 text-xs text-slate-600">pgcopydb streams table data directly between servers, creates indexes concurrently and splits oversized tables into independent COPY ranges. A zero split threshold disables same-table splitting.</p>
+      </div>}
+      {conflictPolicy === "replace" && <p className="sm:col-span-3 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
         Replace is destructive: the selected engine may drop destination objects before copying. Back up the destination first.
       </p>}
       {(ownershipMode === "preserve" || privilegeMode === "preserve") && <p className="sm:col-span-3 text-xs text-slate-600">
@@ -303,11 +320,19 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <p className="font-semibold text-slate-800">Selected PostgreSQL client toolchain</p>
         <p className="mt-1">pg_dump {preflightMetrics.pg_dump_version ?? "—"} · pg_restore {preflightMetrics.pg_restore_version ?? "—"}</p>
         <p>Effective parallel jobs: dump {preflightMetrics.effective_dump_jobs ?? "—"} · restore {preflightMetrics.effective_restore_jobs ?? "—"}</p>
-        {(preflightMetrics.extensions ?? []).filter((extension: any) => extension.status === "version-mismatch").map((extension: any) => <p key={extension.name} className="mt-1 text-amber-700">Extension {extension.name}: source {extension.source_version}, destination {extension.destination_version}; verify provider compatibility.</p>)}\n        {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
+        {(preflightMetrics.extensions ?? []).filter((extension: any) => extension.status === "version-mismatch").map((extension: any) => <p key={extension.name} className="mt-1 text-amber-700">Extension {extension.name}: source {extension.source_version}, destination {extension.destination_version}; verify provider compatibility.</p>)}
+        {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
           <p key={index} className="mt-1 text-amber-700">{warning}</p>)}
         <p className="mt-1">Conflict policy: {pipeline?.conflict_policy ?? "fail"} · Ownership: {pipeline?.ownership_mode ?? "current_user"} · ACLs: {pipeline?.privilege_mode ?? "omit"}</p>
       </div>}
-      {selected.pipeline_version === "pgcopydb_stream_v1" && <div className="rounded-lg border p-3 text-xs text-slate-600">\n        <p className="font-semibold text-slate-800">pgcopydb streaming execution</p>\n        <p className="mt-1">Stage: {pgcopydbStage?.status ?? "queued"} · Table COPY jobs: {pgcopydbStage?.metrics?.table_jobs ?? "adaptive"} · Index jobs: {pgcopydbStage?.metrics?.index_jobs ?? "adaptive"}</p>\n        <p>Split threshold: {formatBytes(pgcopydbStage?.metrics?.split_tables_larger_than_bytes)}</p>\n        <p>Elapsed: {pgcopydbStage?.metrics?.elapsed_seconds != null ? `${pgcopydbStage.metrics.elapsed_seconds}s` : "—"} · Last reported rows: {pgcopydbStage?.metrics?.reported_rows ?? "—"}</p>\n        {pgcopydbStage?.error_message && <p className="mt-1 text-red-700">{pgcopydbStage.error_message}</p>}\n      </div>}\n      {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
+      {selected.pipeline_version === "pgcopydb_stream_v1" && <div className="rounded-lg border p-3 text-xs text-slate-600">
+        <p className="font-semibold text-slate-800">pgcopydb streaming execution</p>
+        <p className="mt-1">Stage: {pgcopydbStage?.status ?? "queued"} · Table COPY jobs: {pgcopydbStage?.metrics?.table_jobs ?? "adaptive"} · Index jobs: {pgcopydbStage?.metrics?.index_jobs ?? "adaptive"}</p>
+        <p>Split threshold: {formatBytes(pgcopydbStage?.metrics?.split_tables_larger_than_bytes)}</p>
+        <p>Elapsed: {pgcopydbStage?.metrics?.elapsed_seconds != null ? `${pgcopydbStage.metrics.elapsed_seconds}s` : "—"} · Last reported rows: {pgcopydbStage?.metrics?.reported_rows ?? "—"}</p>
+        {pgcopydbStage?.error_message && <p className="mt-1 text-red-700">{pgcopydbStage.error_message}</p>}
+      </div>}
+      {pipeline?.artifact && <div className="rounded-lg bg-slate-50 p-3 text-xs">
         <p className="font-semibold text-slate-700">Immutable directory archive</p>
         <p className="mt-1 break-all text-slate-600">SHA-256: {pipeline.artifact.checksum_sha256 ?? "Pending"}</p>
         <p className="mt-1 text-slate-500">{pipeline.artifact.manifest?.file_count ?? 0} files · {formatBytes(pipeline.artifact.bytes)}</p>
