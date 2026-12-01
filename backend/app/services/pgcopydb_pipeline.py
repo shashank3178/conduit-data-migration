@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -52,15 +53,39 @@ def resolve_pgcopydb() -> tuple[str, str]:
 
 
 def _pguri(record: DatabaseConnection) -> str:
-    password = quote(decrypt_password(record.password_encrypted), safe="")
     user = quote(record.username, safe="")
     host = record.host
     if any(ch in host for ch in "/?#@"):
         raise ValueError("The configured PostgreSQL host is not valid for a connection URI.")
     return (
-        f"postgresql://{user}:{password}@{host}:{record.port}/"
+        f"postgresql://{user}@{host}:{record.port}/"
         f"{quote(record.database, safe='')}?sslmode={quote(record.sslmode, safe='')}"
     )
+
+
+def _pgpass_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace(":", "\\:")
+
+
+def _private_pgpass(source: DatabaseConnection, target: DatabaseConnection) -> str:
+    fd, path = tempfile.mkstemp(prefix="conduit-pgcopydb-pgpass-")
+    try:
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            for record in (source, target):
+                values = (record.host, str(record.port), record.database, record.username,
+                          decrypt_password(record.password_encrypted))
+                if any("\n" in value or "\r" in value for value in values):
+                    raise ValueError("PostgreSQL connection fields cannot contain newline characters.")
+                handle.write(":".join(_pgpass_escape(value) for value in values) + "\n")
+        return path
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def _run_options(run_id: uuid.UUID) -> dict:
@@ -185,8 +210,11 @@ def _cancel_requested(run_id: uuid.UUID) -> bool:
 
 def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnection,
                       target: DatabaseConnection, options: dict, workdir: Path, resume: bool, stage_id: uuid.UUID):
-    max_connections, active_connections, reserved = _capacity(target)
-    headroom = max(1, max_connections - active_connections - reserved - 2)
+    source_capacity = _capacity(source)
+    target_capacity = _capacity(target)
+    source_headroom = max(0, source_capacity[0] - source_capacity[1] - source_capacity[2] - 2)
+    target_headroom = max(0, target_capacity[0] - target_capacity[1] - target_capacity[2] - 2)
+    headroom = max(1, min(source_headroom, target_headroom))
     cpu_limit = max(1, os.cpu_count() or 1)
     table_requested = max(1, int(options.get("table_jobs") or os.getenv("CONDUIT_PGCOPYDB_TABLE_JOBS", str(min(8, cpu_limit)))))
     index_requested = max(1, int(options.get("index_jobs") or os.getenv("CONDUIT_PGCOPYDB_INDEX_JOBS", str(min(8, cpu_limit)))))
@@ -226,7 +254,10 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     started = time.monotonic()
     line_queue: queue.Queue[str | None] = queue.Queue()
 
-    with log_path.open("a", encoding="utf-8") as log:
+    passfile = _private_pgpass(source, target)
+    env["PGPASSFILE"] = passfile
+    try:
+      with log_path.open("a", encoding="utf-8") as log:
         process = subprocess.Popen(
             [executable, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
@@ -275,6 +306,11 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
                 last_persist = time.monotonic()
         thread.join(timeout=5)
         code = process.returncode
+    finally:
+        try:
+            os.unlink(passfile)
+        except FileNotFoundError:
+            pass
     if code != 0:
         raise RuntimeError(
             f"pgcopydb exited with code {code}. See {log_path} for diagnostics. "
