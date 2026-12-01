@@ -287,6 +287,13 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
     return selected
 
 
+def _client_major(version_output: str) -> int:
+    match = re.search(r"\\b(\\d+)(?:\\.\\d+)?", version_output)
+    if not match:
+        raise ValueError(f"Could not parse PostgreSQL client version: {version_output[:120]}")
+    return int(match.group(1))
+
+
 def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID):
     timeout = int(os.getenv("CONDUIT_PG_TOOL_TIMEOUT_SECONDS", "86400"))
     return run_postgres_tool(
@@ -360,7 +367,17 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         # A completed immutable artifact is the durable checkpoint between dump and restore.
         if artifact is None or artifact.state != "completed" or not archive_path.is_dir():
             stage_record = _stage_start(db, run, "preflight")
+            dump_client_version = _run_tool("pg_dump", ["--version"], source_credentials, run_id).stdout.strip()
+            restore_client_version = _run_tool("pg_restore", ["--version"], destination_credentials, run_id).stdout.strip()
             preflight = _preflight(source_record, destination_record)
+            source_major = preflight["source_server_version_num"] // 10000
+            destination_major = preflight["destination_server_version_num"] // 10000
+            if _client_major(dump_client_version) < source_major:
+                raise ValueError("pg_dump client is older than the source PostgreSQL server; install a matching or newer client.")
+            if _client_major(restore_client_version) < destination_major:
+                raise ValueError("pg_restore client is older than the destination PostgreSQL server; install a matching or newer client.")
+            preflight["pg_dump_version"] = dump_client_version
+            preflight["pg_restore_version"] = restore_client_version
             _stage_finish(db, run, stage_record, metrics=preflight)
             with SessionLocal() as db:
                 current = db.get(MigrationRun, run_id)
