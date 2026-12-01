@@ -202,7 +202,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind = 'S'
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND NOT has_sequence_privilege(c.oid, 'SELECT')
+              AND CASE WHEN c.relkind = 'S' THEN NOT has_sequence_privilege(c.oid, 'SELECT') ELSE false END
         """).fetchone()[0])
         foreign_tables = int(source.execute("""
             SELECT count(*) FROM pg_class c
