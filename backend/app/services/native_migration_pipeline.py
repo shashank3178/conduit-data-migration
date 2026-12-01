@@ -438,8 +438,6 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             "Destination extension prerequisites are not satisfied: "
             + ", ".join(incompatible_extensions)
         )
-    if not destination_info[6]:
-        raise ValueError("Destination role requires CREATE privilege on the public schema.")
     if ownership_mode == "preserve" or privilege_mode == "preserve":
         required_roles = set()
         if ownership_mode == "preserve":
