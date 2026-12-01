@@ -188,8 +188,8 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
     max_connections, active_connections, reserved = _capacity(target)
     headroom = max(1, max_connections - active_connections - reserved - 2)
     cpu_limit = max(1, os.cpu_count() or 1)
-    table_requested = max(1, int(os.getenv("CONDUIT_PGCOPYDB_TABLE_JOBS", str(min(8, cpu_limit)))))
-    index_requested = max(1, int(os.getenv("CONDUIT_PGCOPYDB_INDEX_JOBS", str(min(8, cpu_limit)))))
+    table_requested = max(1, int(options.get("table_jobs") or os.getenv("CONDUIT_PGCOPYDB_TABLE_JOBS", str(min(8, cpu_limit)))))
+    index_requested = max(1, int(options.get("index_jobs") or os.getenv("CONDUIT_PGCOPYDB_INDEX_JOBS", str(min(8, cpu_limit)))))
     total_budget = min(headroom, max(1, int(os.getenv("CONDUIT_PGCOPYDB_MAX_JOBS", "16"))))
     table_jobs = max(1, min(table_requested, total_budget))
     index_jobs = max(1, min(index_requested, max(1, total_budget - min(table_jobs, total_budget - 1))))
@@ -199,7 +199,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
         "--restore-jobs", str(max(1, min(index_jobs, total_budget))),
         "--fail-fast", "--verbose",
     ]
-    split_bytes = int(os.getenv("CONDUIT_PGCOPYDB_SPLIT_LARGER_THAN_BYTES", str(10 * 1024**3)))
+    split_bytes = int(options.get("split_tables_larger_than_bytes", 10 * 1024**3))
     if split_bytes > 0:
         args += ["--split-tables-larger-than", str(split_bytes)]
         args += ["--split-max-parts", str(max(2, min(16, table_jobs * 2)))]
