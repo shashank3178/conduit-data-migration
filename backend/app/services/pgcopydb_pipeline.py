@@ -193,9 +193,10 @@ def _role_compatibility_report(source: DatabaseConnection, target: DatabaseConne
         application_name="Conduit pgcopydb role preflight",
     ) as conn:
         target_roles = {
-            name: {"superuser": bool(superuser), "member": bool(member)}
-            for name, superuser, member in conn.execute("""
-                SELECT rolname, rolsuper, pg_has_role(current_user, oid, 'MEMBER')
+            name: {"superuser": bool(superuser), "member": bool(member), "current_user": bool(is_current_user)}
+            for name, superuser, member, is_current_user in conn.execute("""
+                SELECT rolname, rolsuper, pg_has_role(current_user, oid, 'MEMBER'),
+                       rolname = current_user
                 FROM pg_roles
             """).fetchall()
         }
@@ -219,7 +220,7 @@ def _role_compatibility_report(source: DatabaseConnection, target: DatabaseConne
         if not target_roles[name]["superuser"] and not target_roles[name]["member"]
     ]
     current_user_superuser = any(
-        item["superuser"] and item["member"] for item in target_roles.values()
+        item["superuser"] and item["current_user"] for item in target_roles.values()
     )
     if not_members and not current_user_superuser:
         raise RuntimeError(
