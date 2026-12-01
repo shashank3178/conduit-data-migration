@@ -27,19 +27,19 @@ Browser (Next.js) → Auth0 session/server actions → FastAPI /api/v1 (JWT RS25
 
 1. **Authentication and project scope:** existing Auth0 RS256/JWKS validation, project ownership checks, and encrypted connection records are retained unchanged.
 2. **Discovery and planning:** existing catalog discovery supplies source table candidates, relation sizes, and metadata. Plans require all discovered regular source tables to be selected. The archive covers the complete database, including functions, types, sequences, views, extension declarations and other dependencies. Native restore preserves source schema/table names and column definitions; the legacy column-mapping editor is informational and is not applied.
-3. **Preflight:** worker checks source/destination reachability, PostgreSQL major-version compatibility, encoding and collation compatibility, and that the destination has no user objects. Existing destination objects are never silently dropped or overwritten.
+3. **Preflight:** worker checks source/destination reachability, PostgreSQL major-version compatibility, encoding and collation compatibility, and destination object conflicts. Unrelated destination objects are retained. Existing destination objects are never silently dropped or overwritten.
 4. **Dump:** worker executes parallel `pg_dump --format=directory --jobs=N` for the complete database. The plan's regular-table selection is a coverage check, not a subset filter; complete dumps preserve functions, types, sequences, views, extensions, and other dependencies. Credentials are passed through a short-lived private pgpass file, never command-line arguments. PostgreSQL's parallel dump workers use a consistent exported snapshot.
 5. **Artifact:** the directory archive is stored beneath `CONDUIT_ARTIFACT_ROOT/<run-id>/archive`. Metadata PostgreSQL stores its URI, byte size, SHA-256 checksum, file manifest, and lifecycle state. A completed artifact is reused after restore failure; workers must share the configured artifact directory.
-6. **Restore:** worker executes `pg_restore --format=directory --jobs=N --exit-on-error`. First attempts do not use destructive flags. A retry after an interrupted/failed restore uses `--clean --if-exists` against objects from that run's immutable archive.
+6. **Restore:** worker executes `pg_restore --format=directory --jobs=N --exit-on-error`. First attempts do not use destructive flags. Restore conflicts fail by default. Destructive replacement is only enabled through an explicit conflict policy; retries never implicitly authorize destructive cleanup.
 7. **Durable state and recovery:** each run has persisted preflight/dump/restore stage records, attempt counters, start/finish/heartbeat timestamps, exit codes, metrics and bounded error output. Worker leases are coordinated using metadata PostgreSQL `FOR UPDATE SKIP LOCKED`. Expired workers are requeued; a completed dump is not repeated.
 8. **Cancellation:** cancellation is recorded in metadata PostgreSQL and the worker terminates the PostgreSQL CLI process group. The run is marked cancelled only after the subprocess exits.
 9. **Metrics:** source selected relation footprint, archive bytes, restored database size, dump/restore durations and archive MiB/s are recorded separately. Physical relation bytes and logical archive bytes are different measurements and must not be interpreted as equal.
 10. **Validation:** this implementation stage completes after successful restore and reports validation as pending. The independent layered object/data/sequence validation engine remains the next implementation stage; a successful restore is not yet a full correctness certification.
 
 The native pipeline is PostgreSQL-to-PostgreSQL logical archive migration. It is not CDC/continuous replication and does not provide zero-downtime cutover. The archive contains PostgreSQL extension declarations, not extension binaries; install compatible extension packages on the destination server before production runs.
-## Local setup (Windows PowerShell)
+## Setup (Windows PowerShell)
 
-Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, Docker Desktop/Compose, PostgreSQL client tools matching the source and destination server major version, and an Auth0 application/API.
+Prerequisites: Git, Python 3.11+, Node.js 20+ LTS, reachable metadata/source/destination PostgreSQL endpoints, compatible PostgreSQL client tools, and an Auth0 application/API. Docker is not required.
 
 ### 1. Clone and configure
 ~~~powershell
@@ -49,7 +49,7 @@ Copy-Item backend/.env.example backend/.env
 Copy-Item frontend/.env.local.example frontend/.env.local
 ~~~
 Edit backend/.env:
-- DATABASE_URL=postgresql+psycopg://conduit:conduit@localhost:5433/conduit_metadata
+- DATABASE_URL=postgresql+psycopg://<metadata-user>:<password>@<metadata-host>:5432/<metadata-db>
 - AUTH0_DOMAIN (tenant domain without scheme)
 - AUTH0_ISSUER (exact issuer URL including trailing slash)
 - AUTH0_AUDIENCE=https://api.conduit.local
@@ -63,14 +63,9 @@ cd ..
 ~~~
 Edit frontend/.env.local with your Auth0 client ID/secret and a new random AUTH0_SECRET. Never commit real secrets.
 
-### 2. Start PostgreSQL
-From repo root:
-~~~powershell
-docker compose up -d metadata-db
-docker compose -f docker-compose.databases.yml up -d
-docker compose ps
-~~~
-Ports: metadata 5433, source 5434, destination 5435. Source seed is database-seed/source/01-init.sql (first volume initialization).
+### 2. Configure PostgreSQL endpoints
+
+Use your existing metadata PostgreSQL server (managed through pgAdmin if desired), and register source/destination endpoints such as Neon and Supabase in the application. pgAdmin is a database client, not the database server. Use provider-required SSL settings.
 
 ### 3. Install backend and migrate metadata schema
 ~~~powershell
@@ -79,11 +74,10 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-alembic upgrade a9b7c4d2e610
 alembic current
 alembic heads
 ~~~
-Expected revision: **a9b7c4d2e610** (native pipeline state).
+Alembic upgrades run automatically when the API or worker starts. A PostgreSQL advisory lock serializes concurrent startup upgrades; a migration failure prevents that process from starting.
 
 ### 4. Install frontend
 In another terminal:
@@ -124,7 +118,7 @@ Visit http://localhost:3000 and sign in with Auth0. Open Dashboard → Migration
 3. Destination connection: localhost:5435, database destination_db, user destination_user, password destination_pass_123.
 4. Test connections and run discovery on both.
 5. Create plan; select regular tables; review/edit mappings; save and validate.
-6. Ensure the destination connection points to a fresh, empty database. Do not apply destination DDL; pg_restore creates source objects.
+6. The destination may contain unrelated objects. Same-name conflicts fail by default; do not enable destructive replacement without a backup and explicit approval.
 7. Start the native migration and inspect preflight, dump, artifact, and restore stages. On retry, a completed archive is reused.
 8. Verify destination using SQL client:
 ~~~sql
@@ -193,14 +187,15 @@ Automated backend tests cover discovery serialization, DDL generation, checkpoin
 - Transient connection failures are retried; row-level constraint/conversion failures are quarantined. Correct the underlying issue and start a new idempotent run to retry rejected rows.
 - Validation compares mapped columns and keys exactly. It is streaming, but a full table scan can add substantial runtime and database load.
 - Foreign-key dependency scheduling, delete synchronization, schema alteration, and cross-database distributed transactions remain outside this implementation.
-- The native pipeline requires a fresh destination database and does not support destination table/column renaming or heterogeneous type transformations. Do not pre-create destination tables.
+- The native pipeline preserves source schema/table names and does not support destination table/column renaming or heterogeneous type transformations. Existing unrelated destination objects are retained; same-name conflicts fail by default. Destructive replacement must be explicitly enabled. Do not pre-create destination tables.
 - Back up data, use least privilege and SSL for remote databases, and never log secrets or sensitive row payloads.
 
 ## Step guides
-- [Data connections](backend/DATA_CONNECTIONS.md)
-- [Data discovery](backend/DATA_DISCOVERY.md)
-- [Migration planning](backend/MIGRATION_PLANNING.md)
-- [Migration execution](backend/MIGRATION_EXECUTION.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Data connections](docs/DATA_CONNECTIONS.md)
+- [Data discovery](docs/DATA_DISCOVERY.md)
+- [Migration planning](docs/MIGRATION_PLANNING.md)
+- [Migration execution](docs/MIGRATION_EXECUTION.md)
 
 Documentation uses product step/domain names rather than historical phase numbers.
 
