@@ -288,7 +288,7 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
 
 
 def _client_major(version_output: str) -> int:
-    match = re.search(r"\\b(\\d+)(?:\\.\\d+)?", version_output)
+    match = re.search(r"\b(\d+)(?:\.\d+)?", version_output)
     if not match:
         raise ValueError(f"Could not parse PostgreSQL client version: {version_output[:120]}")
     return int(match.group(1))
