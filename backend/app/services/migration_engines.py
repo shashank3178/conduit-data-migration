@@ -34,7 +34,13 @@ class EngineCapabilities:
 
 
 ENGINE_CAPABILITIES = {
-    "pgcopydb_stream_v1": EngineCapabilities(\n        full_database=True,\n        selective_tables=False,\n        cross_major_version=True,\n        destination_conflicts=("fail", "replace"),\n    ),\n    "pg_dump_restore_v1": EngineCapabilities(
+    "pgcopydb_stream_v1": EngineCapabilities(
+        full_database=True,
+        selective_tables=False,
+        cross_major_version=True,
+        destination_conflicts=("fail", "replace"),
+    ),
+    "pg_dump_restore_v1": EngineCapabilities(
         full_database=True,
         selective_tables=False,
         cross_major_version=True,
