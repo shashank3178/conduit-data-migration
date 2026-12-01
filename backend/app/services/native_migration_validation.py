@@ -343,7 +343,11 @@ def validate_databases(source_record, destination_record, *, chunk_rows: int | N
             data_totals["source_rows"] += source_fp["rows"]
             data_totals["destination_rows"] += destination_fp["rows"]
             data_totals["tables_compared"] += 1
-            if source_fp["rows"] != destination_fp["rows"] or source_fp["chunks"] != destination_fp["chunks"]:
+            if (
+                source_fp["rows"] != destination_fp["rows"]
+                or source_fp["chunks"] != destination_fp["chunks"]
+                or source_fp["order"] != destination_fp["order"]
+            ):
                 data_mismatches.append({
                     "table": f"{schema}.{table}",
                     "source": source_fp,
@@ -454,7 +458,10 @@ def execute_native_validation(run_id: uuid.UUID, worker_id: str | None = None) -
             current = db.get(MigrationRunStage, stage.id)
             now = datetime.now(UTC)
             run.validation_status = report["status"]
-            run.mismatch_rows = report["checks"]["partitioned_data"]["mismatch_count"]
+            run.mismatch_rows = sum(
+                abs(item["source"]["rows"] - item["destination"]["rows"])
+                for item in report["checks"]["partitioned_data"]["mismatched_partitions"]
+            )
             run.stage = "validation_complete" if report["status"] == "passed" else "validation_failed"
             current.status = "completed"
             current.finished_at = now
