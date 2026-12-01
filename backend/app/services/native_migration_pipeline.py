@@ -6,14 +6,14 @@ It reuses the existing authenticated plan and encrypted connection records.
 from __future__ import annotations
 
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
 import shutil
-import time
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,11 +27,16 @@ from app.models.migration_plan import MigrationPlan, MigrationPlanTable
 from app.models.migration_run import MigrationRun, MigrationRunEvent
 from app.services.connection_service import decrypt_password
 from app.services.postgres_archive import (
-    DumpOptions, PostgreSQLTarget, RestoreOptions,
-    build_pg_dump_args, build_pg_restore_args,
+    DumpOptions,
+    PostgreSQLTarget,
+    RestoreOptions,
+    build_pg_dump_args,
+    build_pg_restore_args,
 )
 from app.services.postgres_tools import (
-    PostgreSQLCredentials, PostgreSQLToolCancelled, run_postgres_tool,
+    PostgreSQLCredentials,
+    PostgreSQLToolCancelled,
+    run_postgres_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -465,7 +470,7 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             destination_record = db.get(DatabaseConnection, plan.destination_connection_id)
             if not source_record or not destination_record:
                 raise ValueError("Source or destination connection no longer exists.")
-            selected_tables = _selected_tables(db, plan)
+            _selected_tables(db, plan)
             run.status = "running"
             run.worker_id = worker_id or run.worker_id
             run.started_at = run.started_at or datetime.now(UTC)
