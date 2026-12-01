@@ -53,7 +53,7 @@ def resolve_pgcopydb() -> tuple[str, str]:
 
 
 def _check_pgcopydb_server_compatibility(version_output: str, source_major: int, target_major: int) -> None:
-    match = re.search(r"compatible with Postgres\s+([0-9,\s]+)", version_output, re.IGNORECASE)
+    match = re.search(r"compatible with Postgres\s+([0-9,\sand]+)", version_output, re.IGNORECASE)
     if not match:
         return
     supported = {int(value) for value in re.findall(r"\d+", match.group(1))}
