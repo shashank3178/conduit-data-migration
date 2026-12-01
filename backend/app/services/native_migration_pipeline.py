@@ -914,12 +914,6 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         else:
             # Restore was committed but validation was interrupted. Revalidate
             # the existing target; do not replay or clean successfully restored objects.
-            with psycopg.connect(
-                host=destination_record.host, port=destination_record.port, dbname=destination_record.database,
-                user=destination_record.username, password=decrypt_password(destination_record.password_encrypted),
-                sslmode=destination_record.sslmode, connect_timeout=10,
-            ) as destination:
-                restored_size = int(destination.execute("SELECT pg_database_size(current_database())").fetchone()[0])
             with SessionLocal() as db:
                 run = db.get(MigrationRun, run_id)
                 restore_duration_ms = run.restore_duration_ms or 1
@@ -933,24 +927,26 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             run.restored_size_bytes = restored_size
-            run.restore_duration_ms = restore_duration_ms
-            run.restore_throughput_mib_s = round((artifact.bytes / 1048576) / (restore_duration_ms / 1000), 3)
+            if not restore_already_completed:
+                run.restore_duration_ms = restore_duration_ms
+                run.restore_throughput_mib_s = round((artifact.bytes / 1048576) / (restore_duration_ms / 1000), 3)
+                _event(db, run, "native_pipeline_restore_completed",
+                       archive_bytes=artifact.bytes, restored_size_bytes=restored_size,
+                       duration_ms=restore_duration_ms, throughput_mib_s=run.restore_throughput_mib_s)
             run.heartbeat_at = datetime.now(UTC)
-            _event(db, run, "native_pipeline_restore_completed",
-                   archive_bytes=artifact.bytes, restored_size_bytes=restored_size,
-                   duration_ms=restore_duration_ms, throughput_mib_s=run.restore_throughput_mib_s)
             db.commit()
             restore_rate = run.restore_throughput_mib_s
-        _finish_stage(run_id, stage_record, metrics={
-            "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
-            "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
-            "effective_parallel_jobs": restore_jobs,
-            "scoped_cleanup": bool(conflict_policy == "replace"),
-            "restore_recovery_detected": restore_recovery,
-            "restore_replayed": not restore_already_completed,
-            "ownership_mode": ownership_mode,
-            "privilege_mode": privilege_mode,
-        })
+        if not restore_already_completed:
+            _finish_stage(run_id, stage_record, metrics={
+                "archive_bytes": artifact.bytes, "restored_database_bytes": restored_size,
+                "duration_ms": restore_duration_ms, "throughput_mib_s": restore_rate,
+                "effective_parallel_jobs": restore_jobs,
+                "scoped_cleanup": bool(conflict_policy == "replace"),
+                "restore_recovery_detected": restore_recovery,
+                "restore_replayed": True,
+                "ownership_mode": ownership_mode,
+                "privilege_mode": privilege_mode,
+            })
 
         stage_record = _start_stage(run_id, "validation")
         try:
