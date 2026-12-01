@@ -167,7 +167,6 @@ From backend/:
 ~~~powershell
 ruff check app tests
 pytest -q
-alembic upgrade head
 alembic current
 alembic heads
 ~~~
