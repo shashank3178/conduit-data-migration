@@ -70,7 +70,9 @@ def start_run(
     db.flush()
     db.add(MigrationRunEvent(
         run_id=run.id, event_type="run_queued",
-        details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected), "conflict_policy": payload.conflict_policy},
+        details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected), "conflict_policy": payload.conflict_policy,
+                "ownership_mode": payload.ownership_mode,
+                "privilege_mode": payload.privilege_mode},
     ))
     db.commit()
     db.refresh(run)
