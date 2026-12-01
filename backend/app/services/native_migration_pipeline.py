@@ -186,7 +186,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         source_info = source.execute("""
             SELECT current_setting('server_version_num')::int,
                    current_setting('server_encoding'),
-                   current_setting('lc_collate'),
+                   (SELECT datcollate FROM pg_database WHERE datname=current_database()),
                    pg_database_size(current_database())
         """).fetchone()
         unreadable_tables = int(source.execute("""
@@ -228,7 +228,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         destination_info = destination.execute("""
             SELECT current_setting('server_version_num')::int,
                    current_setting('server_encoding'),
-                   current_setting('lc_collate'),
+                   (SELECT datcollate FROM pg_database WHERE datname=current_database()),
                    pg_database_size(current_database()),
                    (
                      (SELECT count(*) FROM pg_class c
