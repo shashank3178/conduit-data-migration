@@ -184,30 +184,28 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
     }
   }
 
-  const selectedFootprint = (planMetrics?.tables ?? [])
-    .filter((table: any) => table.selected)
-    .reduce((sum: number, table: any) => sum + (table.source_physical_bytes ?? 0), 0);
+  const sourceDatabaseBytes = planMetrics?.source?.physical_bytes ?? 0;
 
   return <section className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
     <div>
       <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Native PostgreSQL execution</p>
       <h2 className="mt-1 text-lg font-semibold">5. Dump, artifact and restore</h2>
       <p className="mt-1 text-sm text-slate-600">
-        The worker runs parallel pg_dump into a directory archive, verifies and persists the artifact,
+        The worker runs parallel pg_dump for the complete database into a directory archive, verifies and persists the artifact,
         then restores it with bounded pg_restore parallelism. A completed dump is reused when restore is retried.
       </p>
     </div>
 
     <div className="grid gap-3 sm:grid-cols-3">
       <div className="rounded-lg border p-3">
-        <p className="text-xs text-slate-500">Selected source footprint</p>
-        <p className="mt-1 text-xl font-semibold">{formatBytes(selectedFootprint)}</p>
-        <p className="text-[11px] text-slate-500">Physical table size incl. indexes / TOAST</p>
+        <p className="text-xs text-slate-500">Source database footprint</p>
+        <p className="mt-1 text-xl font-semibold">{formatBytes(sourceDatabaseBytes)}</p>
+        <p className="text-[11px] text-slate-500">Physical database footprint; archive bytes are measured separately</p>
       </div>
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Selected tables</p>
         <p className="mt-1 text-xl font-semibold">{planMetrics?.summary?.selected_tables ?? 0}</p>
-        <p className="text-[11px] text-slate-500">From the saved migration plan</p>
+        <p className="text-[11px] text-slate-500">All regular source tables must be selected</p>
       </div>
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Destination footprint</p>
