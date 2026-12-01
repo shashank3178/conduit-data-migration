@@ -395,11 +395,21 @@ def validate_plan(
     does not apply per-column mappings or rename tables, so those legacy
     application-copy checks are intentionally not part of this execution mode.
     """
-    selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
+    candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).all()
+    regular_tables = [table for table in candidates if table.source_table_type == "table"]
+    selected = [table for table in regular_tables if table.selected]
     errors: list[str] = []
     warnings: list[str] = []
-    if not selected:
-        errors.append("Select at least one source table.")
+    if not regular_tables:
+        errors.append("Discovery did not find any regular source tables.")
+    elif len(selected) != len(regular_tables):
+        errors.append(
+            f"Native database migration requires all {len(regular_tables)} regular tables to be selected; "
+            f"{len(selected)} are currently selected."
+        )
+    warnings.append(
+        "Native pg_dump/pg_restore migrates the complete database, including objects outside the table list, to preserve dependencies."
+    )
 
     targets: set[tuple[str, str]] = set()
     for table in selected:
