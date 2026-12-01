@@ -37,6 +37,7 @@ from app.services.postgres_archive import (
 from app.services.postgres_tools import (
     PostgreSQLCredentials,
     PostgreSQLToolCancelled,
+    resolve_postgres_toolchain,
     run_postgres_tool,
 )
 
@@ -170,21 +171,29 @@ def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: 
 
 
 
-def _run_conflict_policy(run_id: uuid.UUID) -> str:
-    """Read the immutable per-run conflict policy, falling back for legacy runs."""
+def _run_restore_policies(run_id: uuid.UUID) -> dict[str, str]:
+    """Read immutable per-run restore policies; old records use safe defaults."""
     with SessionLocal() as db:
         event = db.query(MigrationRunEvent).filter_by(
             run_id=run_id, event_type="run_queued"
         ).order_by(MigrationRunEvent.created_at.desc()).first()
-        policy = (event.details or {}).get("conflict_policy") if event else None
-    if policy is None:
-        policy = os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail")
-    policy = str(policy).strip().lower()
-    if policy not in {"fail", "replace"}:
-        raise ValueError(f"Unsupported native restore conflict policy: {policy}")
-    return policy
+        details = event.details or {} if event else {}
+    policies = {
+        "conflict_policy": str(details.get("conflict_policy") or os.getenv("CONDUIT_RESTORE_CONFLICT_POLICY", "fail")).lower(),
+        "ownership_mode": str(details.get("ownership_mode") or "current_user").lower(),
+        "privilege_mode": str(details.get("privilege_mode") or "omit").lower(),
+    }
+    allowed = {
+        "conflict_policy": {"fail", "replace"},
+        "ownership_mode": {"current_user", "preserve"},
+        "privilege_mode": {"omit", "preserve"},
+    }
+    for key, choices in allowed.items():
+        if policies[key] not in choices:
+            raise ValueError(f"Unsupported native restore {key}: {policies[key]}")
+    return policies
 
-def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection, conflict_policy: str = "fail") -> dict:
+def _preflight(source_record: DatabaseConnection, destination_record: DatabaseConnection, conflict_policy: str = "fail", ownership_mode: str = "current_user", privilege_mode: str = "omit") -> dict:
     conflict_policy = conflict_policy.strip().lower()
     if conflict_policy not in {"fail", "replace"}:
         raise ValueError(
@@ -235,6 +244,17 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         source_extensions = dict(source.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
+        source_referenced_roles = {
+            row[0] for row in source.execute("""
+                SELECT DISTINCT r.rolname
+                FROM pg_shdepend d
+                JOIN pg_roles r ON r.oid = d.refobjid
+                WHERE d.refclassid = 'pg_authid'::regclass
+                  AND d.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND d.deptype IN ('o', 'a')
+                  AND r.rolname NOT LIKE 'pg_%'
+            """).fetchall()
+        }
         source_capacity = source.execute("""
             SELECT current_setting('max_connections')::int,
                    (SELECT count(*)::int FROM pg_stat_activity),
@@ -294,6 +314,9 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         installed_extensions = dict(destination.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
+        destination_roles = {
+            row[0] for row in destination.execute("SELECT rolname FROM pg_roles").fetchall()
+        }
         target_is_superuser = bool(destination.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
         ).fetchone()[0])
@@ -345,6 +368,13 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         )
     if not destination_info[6]:
         raise ValueError("Destination role requires CREATE privilege on the public schema.")
+    if ownership_mode == "preserve" or privilege_mode == "preserve":
+        missing_roles = sorted(source_referenced_roles - destination_roles)
+        if missing_roles:
+            raise ValueError(
+                "Ownership/privilege preservation requires these source roles to exist on the destination: "
+                + ", ".join(missing_roles[:30])
+            )
     return {
         "source_server_version_num": source_info[0],
         "destination_server_version_num": destination_info[0],
@@ -360,6 +390,10 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_sequences_without_select": unreadable_sequences,
         "source_foreign_tables": foreign_tables,
         "source_extensions": source_extensions,
+        "source_referenced_roles": sorted(source_referenced_roles),
+        "missing_destination_roles": sorted(source_referenced_roles - destination_roles),
+        "ownership_mode": ownership_mode,
+        "privilege_mode": privilege_mode,
         "destination_create_privilege": bool(destination_info[5]),
         "destination_public_schema_create_privilege": bool(destination_info[6]),
         "destination_is_superuser": target_is_superuser,
@@ -435,6 +469,7 @@ def _build_restore_toc_list(
     destination_record: DatabaseConnection,
     destination_credentials: PostgreSQLCredentials,
     run_id: uuid.UUID,
+    pg_restore_executable: str | None = None,
 ) -> Path:
     """Exclude CREATE SCHEMA/EXTENSION entries already present at the target.
 
@@ -443,7 +478,8 @@ def _build_restore_toc_list(
     Other object-name collisions remain errors under the default fail policy.
     """
     listing = _run_tool(
-        "pg_restore", ["--list", str(archive_path)], destination_credentials, run_id
+        "pg_restore", ["--list", str(archive_path)], destination_credentials, run_id,
+        executable=pg_restore_executable,
     ).stdout
     with psycopg.connect(
         host=destination_record.host, port=destination_record.port,
@@ -502,11 +538,12 @@ def _client_major(version_output: str) -> int:
     return int(match.group(1))
 
 
-def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID):
+def _run_tool(tool: str, args: list[str], credentials: PostgreSQLCredentials, run_id: uuid.UUID, *, executable: str | None = None):
     timeout = int(os.getenv("CONDUIT_PG_TOOL_TIMEOUT_SECONDS", "86400"))
     return run_postgres_tool(
         tool, args, credentials, timeout_seconds=max(60, timeout),
         cancel_check=lambda: _cancel_requested(run_id),
+        executable=executable,
     )
 
 
