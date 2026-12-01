@@ -294,7 +294,6 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
     from datetime import UTC, datetime
     from app.models.migration_pipeline import MigrationRunStage
 
-    executable, version = resolve_pgcopydb()
     options = _run_options(run_id)
     root = Path(os.getenv("CONDUIT_PGCOPYDB_WORK_ROOT", "storage/pgcopydb")).resolve()
     workdir = root / str(run_id)
@@ -306,6 +305,14 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         if not plan:
             raise ValueError("Migration plan no longer exists.")
         source, target = _connection_records(db, plan)
+        db.expunge(source)
+        db.expunge(target)
+        run.worker_id = worker_id or run.worker_id
+        stage = _stage(db, run, "pgcopydb_preflight")
+        stage_id = stage.id
+
+    try:
+        executable, version = resolve_pgcopydb()
         source_version = target_version = None
         with psycopg.connect(
             host=source.host, port=source.port, dbname=source.database,
@@ -319,42 +326,44 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             sslmode=target.sslmode, connect_timeout=10,
         ) as conn:
             target_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
-        if source_version == target_version:
-            compatibility = "same-major"
-        else:
-            compatibility = "cross-major"
         if source_version < 90600 or target_version < 90600:
             raise RuntimeError("pgcopydb engine requires PostgreSQL 9.6 or newer on both endpoints.")
+        compatibility = "same-major" if source_version // 10000 == target_version // 10000 else "cross-major"
         extensions = _extension_report(source, target)
         src_capacity = _capacity(source)
         dst_capacity = _capacity(target)
-        run.worker_id = worker_id or run.worker_id
-        run.stage = "pgcopydb_preflight"
-        db.add(MigrationRunEvent(
-            run_id=run_id, event_type="pgcopydb_preflight",
-            details={
-                "pgcopydb_version": version, "source_server_version_num": source_version,
-                "destination_server_version_num": target_version,
-                "compatibility": compatibility, "extensions": extensions,
-                "source_connection_headroom": max(0, src_capacity[0] - src_capacity[1] - src_capacity[2]),
-                "destination_connection_headroom": max(0, dst_capacity[0] - dst_capacity[1] - dst_capacity[2]),
-            },
-        ))
-        db.commit()
-        db.expunge(source)
-        db.expunge(target)
-        stage = _stage(db, run, "pgcopydb_clone")
-        stage_id = stage.id
-        db.commit()
-
-    try:
-        resume = workdir.exists() and any(workdir.iterdir())
-        metrics = _execute_pgcopydb(run_id, executable, source, target, {
-            **options, "pgcopydb_version": version,
-        }, workdir, resume, stage_id)
+        preflight = {
+            "pgcopydb_version": version, "source_server_version_num": source_version,
+            "destination_server_version_num": target_version, "compatibility": compatibility,
+            "extensions": extensions,
+            "source_connection_headroom": max(0, src_capacity[0] - src_capacity[1] - src_capacity[2]),
+            "destination_connection_headroom": max(0, dst_capacity[0] - dst_capacity[1] - dst_capacity[2]),
+        }
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             stage = db.get(MigrationRunStage, stage_id)
+            stage.status = "completed"
+            stage.finished_at = datetime.now(UTC)
+            stage.metrics = preflight
+            db.add(MigrationRunEvent(
+                run_id=run_id, event_type="pgcopydb_preflight", details=preflight,
+            ))
+            next_stage = _stage(db, run, "pgcopydb_clone")
+            clone_stage_id = next_stage.id
+            db.commit()
+
+        # Only a pgcopydb-owned SQLite catalog is evidence that a prior clone
+        # can be resumed. The diagnostic log alone must never trigger --resume.
+        resume = workdir.exists() and any(
+            item.is_file() and item.suffix.lower() in {".sqlite", ".sqlite3", ".db"}
+            for item in workdir.rglob("*")
+        )
+        metrics = _execute_pgcopydb(run_id, executable, source, target, {
+            **options, "pgcopydb_version": version,
+        }, workdir, resume, clone_stage_id)
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            stage = db.get(MigrationRunStage, clone_stage_id)
             now = datetime.now(UTC)
             stage.status = "completed"
             stage.finished_at = now
@@ -374,7 +383,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
             run = db.get(MigrationRun, run_id)
             stage = db.get(MigrationRunStage, stage_id)
             now = datetime.now(UTC)
-            if stage:
+            if stage and stage.status == "running":
                 stage.status = "cancelled" if _cancel_requested(run_id) else "failed"
                 stage.finished_at = now
                 stage.error_code = type(exc).__name__[:80]
