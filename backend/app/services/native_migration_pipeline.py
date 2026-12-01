@@ -297,8 +297,6 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('superuser_reserved_connections')::int
         """).fetchone()
 
-    if source_info[0] // 10000 != destination_info[0] // 10000:
-        raise ValueError("Source and destination PostgreSQL major versions must match for this initial native pipeline.")
     if source_info[1] != destination_info[1]:
         raise ValueError("Source and destination database encodings differ.")
     if source_info[2] != destination_info[2]:
@@ -475,23 +473,11 @@ def _selected_tables(db: Session, plan: MigrationPlan) -> list[MigrationPlanTabl
     candidates = db.query(MigrationPlanTable).filter_by(plan_id=plan.id).order_by(
         MigrationPlanTable.source_schema, MigrationPlanTable.source_table
     ).all()
-    regular_tables = [table for table in candidates if table.source_table_type == "table"]
-    selected = [table for table in regular_tables if table.selected]
-    if not regular_tables:
-        raise ValueError("Discovery did not find any regular source tables.")
-    if len(selected) != len(regular_tables):
-        raise ValueError(
-            "The native pg_dump/pg_restore pipeline migrates the complete database to preserve dependencies. "
-            f"Select all {len(regular_tables)} discovered regular tables; {len(selected)} are currently selected."
-        )
-    renamed = [
-        table for table in selected
-        if (table.source_schema, table.source_table) != (table.destination_schema, table.destination_table)
-    ]
-    if renamed:
-        names = ", ".join(f"{table.source_schema}.{table.source_table}" for table in renamed[:5])
-        raise ValueError("Native restore preserves source schema/table names; rename mappings are unsupported: " + names)
-    return selected
+    # Native archive execution is database-scoped. The plan's table list is
+    # discovery metadata only; it must never be treated as a table filter.
+    # Keep returning selected rows for run metrics and compatibility with
+    # historical plan records, but do not require all tables to be selected.
+    return [table for table in candidates if table.selected and table.source_table_type == "table"]
 
 
 def _client_major(version_output: str) -> int:
