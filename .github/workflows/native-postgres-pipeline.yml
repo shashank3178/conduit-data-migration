@@ -54,6 +54,7 @@ jobs:
           app/schemas/migration_run.py
           app/services/migration_queue.py
           app/services/native_migration_pipeline.py
+          app/services/native_migration_validation.py
           app/services/postgres_archive.py
           app/services/postgres_tools.py
           app/services/migration_plan_service.py
@@ -63,6 +64,18 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y postgresql-client
       - name: Run backend tests
         run: pytest -q
+      - name: Benchmark complete native pipeline at smoke-test scales
+        run: >-
+          python scripts/benchmark_native_pipeline.py
+          --rows 10000,50000
+          --payload-bytes 128
+          --chunk-rows 10000
+          --output benchmark-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-pipeline-benchmark
+          path: backend/benchmark-results.json
+          if-no-files-found: error
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
