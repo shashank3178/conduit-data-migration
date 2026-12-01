@@ -1,0 +1,391 @@
+"""pgcopydb streaming engine with durable orchestration and resumable workdirs."""
+from __future__ import annotations
+
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import quote
+
+import psycopg
+from sqlalchemy.orm import Session
+
+from app.db.session import SessionLocal
+from app.models.connection import DatabaseConnection
+from app.models.migration_plan import MigrationPlan
+from app.models.migration_run import MigrationRun, MigrationRunEvent
+from app.services.connection_service import decrypt_password
+
+ENGINE_ID = "pgcopydb_stream_v1"
+_PROGRESS = re.compile(r"(?:copied|processed|rows?)\D{0,20}(\d[\d,]*)", re.IGNORECASE)
+
+
+def resolve_pgcopydb() -> tuple[str, str]:
+    """Resolve and verify the external pgcopydb executable."""
+    configured = os.getenv("CONDUIT_PGCOPYDB_PATH")
+    executable = configured or shutil.which("pgcopydb")
+    if not executable or not Path(executable).is_file():
+        platform_note = (
+            "pgcopydb currently needs a supported Linux/macOS worker. On Windows, run the worker "
+            "inside WSL2 or on a Linux host; Docker is not required."
+            if os.name == "nt" else
+            "Install pgcopydb and add it to PATH, or set CONDUIT_PGCOPYDB_PATH."
+        )
+        raise RuntimeError(f"pgcopydb was not found. {platform_note}")
+    try:
+        result = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=10, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("The configured pgcopydb executable could not be started.") from exc
+    version = (result.stdout or result.stderr).strip()
+    if not version.lower().startswith("pgcopydb"):
+        raise RuntimeError(f"Unexpected pgcopydb version response: {version[:120]}")
+    return str(Path(executable).resolve()), version
+
+
+def _pguri(record: DatabaseConnection) -> str:
+    password = quote(decrypt_password(record.password_encrypted), safe="")
+    user = quote(record.username, safe="")
+    host = record.host
+    if any(ch in host for ch in "/?#@"):
+        raise ValueError("The configured PostgreSQL host is not valid for a connection URI.")
+    return (
+        f"postgresql://{user}:{password}@{host}:{record.port}/"
+        f"{quote(record.database, safe='')}?sslmode={quote(record.sslmode, safe='')}"
+    )
+
+
+def _run_options(run_id: uuid.UUID) -> dict:
+    with SessionLocal() as db:
+        event = db.query(MigrationRunEvent).filter_by(
+            run_id=run_id, event_type="run_queued"
+        ).order_by(MigrationRunEvent.created_at.desc()).first()
+        return dict(event.details or {}) if event else {}
+
+
+def _connection_records(db: Session, plan: MigrationPlan):
+    source = db.get(DatabaseConnection, plan.source_connection_id)
+    target = db.get(DatabaseConnection, plan.destination_connection_id)
+    if not source or not target:
+        raise RuntimeError("The migration plan source or destination connection no longer exists.")
+    if source.id == target.id or (
+        source.host == target.host and source.port == target.port and source.database == target.database
+    ):
+        raise ValueError("Source and destination must be different PostgreSQL databases.")
+    return source, target
+
+
+def _capacity(record: DatabaseConnection) -> tuple[int, int, int]:
+    with psycopg.connect(
+        host=record.host, port=record.port, dbname=record.database,
+        user=record.username, password=decrypt_password(record.password_encrypted),
+        sslmode=record.sslmode, connect_timeout=10,
+        application_name="Conduit pgcopydb capacity preflight",
+    ) as conn:
+        return conn.execute("""
+            SELECT current_setting('max_connections')::int,
+                   (SELECT count(*)::int FROM pg_stat_activity),
+                   current_setting('superuser_reserved_connections')::int
+        """).fetchone()
+
+
+def _extension_report(source: DatabaseConnection, target: DatabaseConnection) -> list[dict]:
+    def extensions(record):
+        with psycopg.connect(
+            host=record.host, port=record.port, dbname=record.database,
+            user=record.username, password=decrypt_password(record.password_encrypted),
+            sslmode=record.sslmode, connect_timeout=10,
+            application_name="Conduit pgcopydb extension preflight",
+        ) as conn:
+            return dict(conn.execute(
+                "SELECT extname, extversion FROM pg_extension ORDER BY extname"
+            ).fetchall())
+    source_ext, target_ext = extensions(source), extensions(target)
+    report = []
+    for name, version in source_ext.items():
+        installed = target_ext.get(name)
+        report.append({
+            "name": name, "source_version": version, "destination_version": installed,
+            "status": "installed" if installed else "missing",
+            "hook": "pgcopydb-native" if name in {"timescaledb", "citus"} else "standard",
+        })
+    missing = [item["name"] for item in report if item["status"] == "missing"]
+    if missing:
+        raise RuntimeError(
+            "Destination is missing source extensions: " + ", ".join(missing) +
+            ". Install provider-supported extension packages before migration."
+        )
+    return report
+
+
+def _stage(db: Session, run: MigrationRun, name: str):
+    from datetime import UTC, datetime
+    from app.models.migration_pipeline import MigrationRunStage
+
+    now = datetime.now(UTC)
+    attempt = db.query(MigrationRunStage).filter_by(run_id=run.id, stage=name).count() + 1
+    record = MigrationRunStage(
+        run_id=run.id, stage=name, status="running", attempt=attempt,
+        started_at=now, heartbeat_at=now, metrics={},
+    )
+    db.add(record)
+    run.stage = name
+    run.stage_attempt = attempt
+    run.stage_started_at = now
+    run.stage_finished_at = None
+    run.heartbeat_at = now
+    db.add(MigrationRunEvent(
+        run_id=run.id, event_type="pipeline_stage_started",
+        details={"stage": name, "attempt": attempt},
+    ))
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def _persist_progress(run_id: uuid.UUID, stage_id: uuid.UUID, line: str, started: float, last_count: int | None):
+    from datetime import UTC, datetime
+    from app.models.migration_pipeline import MigrationRunStage
+
+    now = datetime.now(UTC)
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        stage = db.get(MigrationRunStage, stage_id)
+        if not run or not stage:
+            return
+        run.heartbeat_at = now
+        stage.heartbeat_at = now
+        stage.metrics = {
+            **(stage.metrics or {}),
+            "elapsed_seconds": round(time.monotonic() - started, 1),
+            "last_output": line[-500:],
+            "reported_rows": last_count,
+        }
+        # Preserve a bounded event trail; the complete process log remains on disk.
+        db.add(MigrationRunEvent(
+            run_id=run_id, event_type="pgcopydb_progress",
+            details={"stage": "copy", "message": line[-500:], "reported_rows": last_count},
+        ))
+        db.commit()
+
+
+def _cancel_requested(run_id: uuid.UUID) -> bool:
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        return run is None or run.status in {"cancel_requested", "cancelled"} or run.cancel_requested_at is not None
+
+
+def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnection,
+                      target: DatabaseConnection, options: dict, workdir: Path, resume: bool):
+    max_connections, active_connections, reserved = _capacity(target)
+    headroom = max(1, max_connections - active_connections - reserved - 2)
+    cpu_limit = max(1, os.cpu_count() or 1)
+    table_requested = max(1, int(os.getenv("CONDUIT_PGCOPYDB_TABLE_JOBS", str(min(8, cpu_limit)))))
+    index_requested = max(1, int(os.getenv("CONDUIT_PGCOPYDB_INDEX_JOBS", str(min(8, cpu_limit)))))
+    total_budget = min(headroom, max(1, int(os.getenv("CONDUIT_PGCOPYDB_MAX_JOBS", "16"))))
+    table_jobs = max(1, min(table_requested, total_budget))
+    index_jobs = max(1, min(index_requested, max(1, total_budget - min(table_jobs, total_budget - 1))))
+    args = [
+        "clone", "--dir", str(workdir),
+        "--table-jobs", str(table_jobs), "--index-jobs", str(index_jobs),
+        "--restore-jobs", str(max(1, min(index_jobs, total_budget))),
+        "--fail-fast", "--verbose",
+    ]
+    split_bytes = int(os.getenv("CONDUIT_PGCOPYDB_SPLIT_LARGER_THAN_BYTES", str(10 * 1024**3)))
+    if split_bytes > 0:
+        args += ["--split-tables-larger-than", str(split_bytes)]
+        args += ["--split-max-parts", str(max(2, min(16, table_jobs * 2)))]
+    if options.get("conflict_policy", "fail") == "replace":
+        args.append("--drop-if-exists")
+    if options.get("ownership_mode", "current_user") != "preserve":
+        args.append("--no-owner")
+    if options.get("privilege_mode", "omit") != "preserve":
+        args.append("--no-acl")
+    requirements = os.getenv("CONDUIT_PGCOPYDB_REQUIREMENTS_FILE")
+    if requirements and Path(requirements).is_file():
+        args += ["--requirements", requirements]
+    if resume:
+        # pgcopydb requires --not-consistent when resuming with a fresh source snapshot.
+        args += ["--resume", "--not-consistent"]
+
+    env = os.environ.copy()
+    env["PGCOPYDB_SOURCE_PGURI"] = _pguri(source)
+    env["PGCOPYDB_TARGET_PGURI"] = _pguri(target)
+    env.pop("PGPASSWORD", None)
+    env.pop("PGPASSFILE", None)
+    log_path = workdir / "pgcopydb.log"
+    workdir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    line_queue: queue.Queue[str | None] = queue.Queue()
+
+    with log_path.open("a", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            [executable, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+            env=env, shell=False, start_new_session=(os.name != "nt"),
+        )
+        def reader():
+            try:
+                assert process.stdout is not None
+                for raw in process.stdout:
+                    log.write(raw)
+                    log.flush()
+                    line_queue.put(raw.rstrip())
+            finally:
+                line_queue.put(None)
+        thread = threading.Thread(target=reader, name=f"pgcopydb-log-{run_id}", daemon=True)
+        thread.start()
+        last_persist = time.monotonic()
+        last_line = ""
+        last_count = None
+        while process.poll() is None:
+            if _cancel_requested(run_id):
+                if os.name == "nt":
+                    process.terminate()
+                else:
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    if os.name != "nt":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                    process.wait(timeout=5)
+                raise RuntimeError("pgcopydb migration was cancelled.")
+            try:
+                line = line_queue.get(timeout=1)
+                if line:
+                    last_line = line
+                    match = _PROGRESS.search(line)
+                    if match:
+                        last_count = int(match.group(1).replace(",", ""))
+            except queue.Empty:
+                pass
+            if time.monotonic() - last_persist >= 5:
+                _persist_progress(run_id, stage_id, last_line, started, last_count)
+                last_persist = time.monotonic()
+        thread.join(timeout=5)
+        code = process.returncode
+    if code != 0:
+        raise RuntimeError(
+            f"pgcopydb exited with code {code}. See {log_path} for diagnostics. "
+            "A retry resumes from pgcopydb's durable work directory."
+        )
+    return {
+        "pgcopydb_version": options.get("pgcopydb_version"),
+        "table_jobs": table_jobs, "index_jobs": index_jobs,
+        "restore_jobs": max(1, min(index_jobs, total_budget)),
+        "split_tables_larger_than_bytes": split_bytes,
+        "elapsed_seconds": round(time.monotonic() - started, 2),
+        "log_path": str(log_path),
+    }
+
+
+def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
+    from datetime import UTC, datetime
+    from app.models.migration_pipeline import MigrationRunStage
+
+    executable, version = resolve_pgcopydb()
+    options = _run_options(run_id)
+    root = Path(os.getenv("CONDUIT_PGCOPYDB_WORK_ROOT", "storage/pgcopydb")).resolve()
+    workdir = root / str(run_id)
+    with SessionLocal() as db:
+        run = db.get(MigrationRun, run_id)
+        if not run:
+            raise ValueError("Migration run no longer exists.")
+        plan = db.get(MigrationPlan, run.plan_id)
+        if not plan:
+            raise ValueError("Migration plan no longer exists.")
+        source, target = _connection_records(db, plan)
+        source_version = target_version = None
+        with psycopg.connect(
+            host=source.host, port=source.port, dbname=source.database,
+            user=source.username, password=decrypt_password(source.password_encrypted),
+            sslmode=source.sslmode, connect_timeout=10,
+        ) as conn:
+            source_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
+        with psycopg.connect(
+            host=target.host, port=target.port, dbname=target.database,
+            user=target.username, password=decrypt_password(target.password_encrypted),
+            sslmode=target.sslmode, connect_timeout=10,
+        ) as conn:
+            target_version = int(conn.execute("SHOW server_version_num").fetchone()[0])
+        if source_version == target_version:
+            compatibility = "same-major"
+        else:
+            compatibility = "cross-major"
+        if source_version < 90600 or target_version < 90600:
+            raise RuntimeError("pgcopydb engine requires PostgreSQL 9.6 or newer on both endpoints.")
+        extensions = _extension_report(source, target)
+        src_capacity = _capacity(source)
+        dst_capacity = _capacity(target)
+        run.worker_id = worker_id or run.worker_id
+        run.stage = "pgcopydb_preflight"
+        db.add(MigrationRunEvent(
+            run_id=run_id, event_type="pgcopydb_preflight",
+            details={
+                "pgcopydb_version": version, "source_server_version_num": source_version,
+                "destination_server_version_num": target_version,
+                "compatibility": compatibility, "extensions": extensions,
+                "source_connection_headroom": max(0, src_capacity[0] - src_capacity[1] - src_capacity[2]),
+                "destination_connection_headroom": max(0, dst_capacity[0] - dst_capacity[1] - dst_capacity[2]),
+            },
+        ))
+        db.commit()
+        stage = _stage(db, run, "pgcopydb_clone")
+        stage_id = stage.id
+        db.commit()
+
+    try:
+        resume = workdir.exists() and any(workdir.iterdir())
+        metrics = _execute_pgcopydb(run_id, executable, source, target, {
+            **options, "pgcopydb_version": version,
+        }, workdir, resume)
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            stage = db.get(MigrationRunStage, stage_id)
+            now = datetime.now(UTC)
+            stage.status = "completed"
+            stage.finished_at = now
+            stage.heartbeat_at = now
+            stage.metrics = metrics
+            run.stage = "completed"
+            run.status = "completed"
+            run.finished_at = now
+            run.stage_finished_at = now
+            run.heartbeat_at = now
+            db.add(MigrationRunEvent(
+                run_id=run_id, event_type="pgcopydb_completed", details=metrics,
+            ))
+            db.commit()
+    except Exception as exc:
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            stage = db.get(MigrationRunStage, stage_id)
+            now = datetime.now(UTC)
+            if stage:
+                stage.status = "cancelled" if _cancel_requested(run_id) else "failed"
+                stage.finished_at = now
+                stage.error_code = type(exc).__name__[:80]
+                stage.error_message = str(exc)[:8000]
+            if run:
+                run.status = "cancelled" if _cancel_requested(run_id) else "failed"
+                run.stage = run.status
+                run.finished_at = now
+                run.stage_finished_at = now
+                run.error_message = str(exc)[:1200]
+                db.add(MigrationRunEvent(
+                    run_id=run_id, event_type="pgcopydb_failed",
+                    details={"error": str(exc)[:1200], "workdir": str(workdir)},
+                ))
+            db.commit()
+        raise
