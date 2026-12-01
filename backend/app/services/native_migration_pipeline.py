@@ -338,6 +338,8 @@ def _archive_manifest(path: Path, cancel_check=None) -> tuple[int, str, dict]:
         raise RuntimeError("pg_dump returned successfully but the archive directory is empty.")
 
     def hash_file(file_path: Path) -> tuple[str, int, str]:
+        if cancel_check and cancel_check():
+            raise PostgreSQLToolCancelled("Archive processing was cancelled.")
         file_hash = hashlib.sha256()
         size = 0
         last_cancel_check = time.monotonic()
