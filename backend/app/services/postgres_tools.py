@@ -66,7 +66,7 @@ def temporary_pgpass(credentials: PostgreSQLCredentials) -> Iterator[str]:
         credentials.host, str(credentials.port), credentials.database,
         credentials.username, credentials.password,
     )
-    if any("\\n" in value or "\\r" in value for value in values):
+    if any("\n" in value or "\r" in value for value in values):
         raise ValueError("PostgreSQL connection fields cannot contain newline characters.")
     line = ":".join(_pgpass_escape(value) for value in values)
     fd, path = tempfile.mkstemp(prefix="conduit-pgpass-")
