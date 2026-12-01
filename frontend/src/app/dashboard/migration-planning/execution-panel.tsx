@@ -215,7 +215,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Selected tables</p>
         <p className="mt-1 text-xl font-semibold">{planMetrics?.summary?.selected_tables ?? 0}</p>
-        <p className="text-[11px] text-slate-500">Native archive covers the complete database</p>
+        <p className="text-[11px] text-slate-500">Planning metadata; native archive covers the full database</p>
       </div>
       <div className="rounded-lg border p-3">
         <p className="text-xs text-slate-500">Destination footprint</p>
@@ -311,15 +311,14 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-4">
           <Metric label="Validation status" value={validationReport?.status ?? selected.validation_status ?? "pending"} />
-          <Metric label="Objects compared" value={String(validationReport?.report?.checks?.objects?.source_count ?? "—")} />
-          <Metric label="Data partitions compared" value={String(validationReport?.report?.checks?.partitioned_data?.tables_compared ?? "—")} />
-          <Metric label="Sequence mismatches" value={String(validationReport?.report?.checks?.sequences?.mismatch_count ?? "—")} />
+          <Metric label="Relations in source" value={String(validationReport?.report?.source_object_counts?.relations ?? "—")} />
+          <Metric label="Columns in source" value={String(validationReport?.report?.source_object_counts?.columns ?? "—")} />
+          <Metric label="Missing catalog objects" value={String(Object.values(validationReport?.report?.missing_object_counts ?? {}).reduce((sum: number, count: any) => sum + Number(count), 0))} />
         </div>
         {validationReport?.report && <div className="mt-3 space-y-1 text-xs text-slate-600">
-          <p>Object mismatches: {validationReport.report.checks.objects.missing_count + validationReport.report.checks.objects.unexpected_count + validationReport.report.checks.objects.changed_count}</p>
-          <p>Data partition mismatches: {validationReport.report.checks.partitioned_data.mismatch_count}</p>
-          <p>Rows fingerprinted: {Number(validationReport.report.checks.partitioned_data.source_rows ?? 0).toLocaleString()}</p>
-          <p>Validation duration: {formatDuration(validationReport.report.duration_ms)}</p>
+          <p>Structural validation: {validationReport.report.structural_validation ?? "pending"}</p>
+          <p>Source catalog counts: {Object.entries(validationReport.report.source_object_counts ?? {}).map(([name, count]) => `${name}: ${count}`).join(" · ")}</p>
+          <p>Missing objects: {Object.entries(validationReport.report.missing_object_counts ?? {}).filter(([, count]) => Number(count) > 0).map(([name, count]) => `${name}: ${count}`).join(" · ") || "None"}</p>
         </div>}
         {validationReport?.last_error?.message && <p className="mt-2 text-xs text-red-700">{validationReport.last_error.message}</p>}
       </div>
