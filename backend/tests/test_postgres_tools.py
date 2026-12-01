@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -32,15 +31,23 @@ def test_runner_uses_pgpass_and_never_passes_password_in_argv(monkeypatch):
     observed = {}
     monkeypatch.setattr(tools, "resolve_postgres_tool", lambda _name: "/usr/bin/pg_dump")
 
-    def fake_run(command, **kwargs):
-        observed["command"] = command
-        observed["env"] = kwargs["env"]
-        passfile = Path(kwargs["env"]["PGPASSFILE"])
-        observed["passfile_content"] = passfile.read_text(encoding="utf-8")
-        observed["shell"] = kwargs["shell"]
-        return SimpleNamespace(returncode=0, stdout="dump ok", stderr="")
+    class FakeProcess:
+        pid = 1001
+        returncode = 0
 
-    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+        def __init__(self, command, **kwargs):
+            observed["command"] = command
+            observed["env"] = kwargs["env"]
+            observed["shell"] = kwargs["shell"]
+            observed["passfile_content"] = Path(kwargs["env"]["PGPASSFILE"]).read_text()
+
+        def poll(self):
+            return 0
+
+        def communicate(self, timeout=None):
+            return "dump ok", ""
+
+    monkeypatch.setattr(tools.subprocess, "Popen", FakeProcess)
     monkeypatch.setenv("PGPASSWORD", "ambient-secret")
 
     result = tools.run_postgres_tool(
@@ -57,16 +64,23 @@ def test_runner_uses_pgpass_and_never_passes_password_in_argv(monkeypatch):
     assert "p\\:a" in observed["passfile_content"]
 
 
-def test_runner_raises_sanitized_error_for_nonzero_exit(monkeypatch):
+def test_runner_raises_for_nonzero_exit(monkeypatch):
     monkeypatch.setattr(tools, "resolve_postgres_tool", lambda _name: "/usr/bin/pg_restore")
-    monkeypatch.setattr(
-        tools.subprocess,
-        "run",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=2, stdout="", stderr="restore failed"
-        ),
-    )
 
+    class FailedProcess:
+        pid = 1002
+        returncode = 2
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def poll(self):
+            return 2
+
+        def communicate(self, timeout=None):
+            return "", "restore failed"
+
+    monkeypatch.setattr(tools.subprocess, "Popen", FailedProcess)
     with pytest.raises(tools.PostgreSQLToolError, match="exit code 2") as error:
         tools.run_postgres_tool(
             "pg_restore", ["--exit-on-error", "/tmp/archive"], credentials()
