@@ -39,7 +39,7 @@ def test_toolchain_uses_intermediate_client_when_source_major_missing(monkeypatc
     monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
-    pair = postgres_tools.resolve_postgres_toolchain(15, 17)
+    pair = postgres_tools.resolve_postgres_toolchain(1500, 1700)
 
     assert pair.dump_version[0] == 16
     assert pair.restore_version[0] == 16
@@ -132,7 +132,7 @@ def test_newer_pg_restore_can_read_older_compatible_archive(monkeypatch):
     monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
-    pair = postgres_tools.resolve_postgres_toolchain(15, 16)
+    pair = postgres_tools.resolve_postgres_toolchain(1500, 1600)
 
     assert pair.dump_version[0] == 15
     assert pair.restore_version[0] == 17
