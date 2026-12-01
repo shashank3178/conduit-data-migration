@@ -30,6 +30,7 @@ class RestoreOptions:
     no_owner: bool = True
     no_acl: bool = True
     replace_objects: bool = False
+    conflict_policy: str = "fail"
 
 
 def _connection_args(target: PostgreSQLTarget) -> list[str]:
@@ -83,7 +84,10 @@ def build_pg_restore_args(target: PostgreSQLTarget, options: RestoreOptions) -> 
         args.append("--no-owner")
     if options.no_acl:
         args.append("--no-acl")
-    if options.replace_objects:
+    policy = options.conflict_policy.strip().lower()
+    if policy not in {"fail", "replace"}:
+        raise ValueError("Restore conflict policy must be 'fail' or 'replace'; dependency-safe skip is not implemented.")
+    if policy == "replace" or options.replace_objects:
         args.extend(["--clean", "--if-exists"])
     args.append(str(archive))
     return args
