@@ -67,13 +67,6 @@ def start_run(
         run_id=run.id, event_type="run_queued",
         details={"pipeline_version": run.pipeline_version, "selected_tables": len(selected)},
     ))
-    for table in selected:
-        db.add(MigrationRunTable(
-            run_id=run.id, plan_table_id=table.id,
-            source_schema=table.source_schema, source_table=table.source_table,
-            destination_schema=table.destination_schema, destination_table=table.destination_table,
-            status="queued",
-        ))
     db.commit()
     db.refresh(run)
     return run
