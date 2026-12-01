@@ -14,7 +14,7 @@ def credentials():
 
 
 def test_pgpass_escapes_colons_and_backslashes():
-    assert tools._pgpass_escape(r"p:a\\ss") == r"p\\:a\\\\ss"
+    assert tools._pgpass_escape(r"p:a\\ss") == r"p\:a\\\\ss"
 
 
 def test_temporary_pgpass_is_private_and_removed():
