@@ -10,7 +10,9 @@ from datetime import UTC, datetime
 
 from app.db.session import SessionLocal
 from app.models.migration_run import MigrationRun
+from app.models.migration_pipeline import MigrationRunStage
 from app.services.migration_execution import claim_next_run, execute_run, recover_stale_runs
+from app.services.native_migration_pipeline import execute_native_run, PIPELINE_VERSION
 
 _shutdown = False
 
@@ -27,7 +29,11 @@ def _heartbeat(run_id, worker_id, stop_event):
             run = db.get(MigrationRun, run_id)
             if run is None or run.status != "running" or run.worker_id != worker_id:
                 return
-            run.heartbeat_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            run.heartbeat_at = now
+            stage = db.query(MigrationRunStage).filter_by(run_id=run_id, status="running").order_by(MigrationRunStage.created_at.desc()).first()
+            if stage:
+                stage.heartbeat_at = now
             db.commit()
 
 
@@ -39,7 +45,13 @@ def _execute_claimed(run_id, worker_id):
     )
     heartbeat.start()
     try:
-        execute_run(run_id, worker_id=worker_id)
+        with SessionLocal() as db:
+            run = db.get(MigrationRun, run_id)
+            pipeline_version = run.pipeline_version if run else None
+        if pipeline_version == PIPELINE_VERSION:
+            execute_native_run(run_id, worker_id=worker_id)
+        else:
+            execute_run(run_id, worker_id=worker_id)
     finally:
         stop_event.set()
         heartbeat.join(timeout=2)
