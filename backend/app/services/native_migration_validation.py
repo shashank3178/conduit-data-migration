@@ -255,7 +255,6 @@ def _leaf_tables(conn) -> list[tuple[str, str]]:
         WHERE c.relkind IN ('r','m')
           AND n.nspname NOT IN ('pg_catalog','information_schema')
           AND n.nspname NOT LIKE 'pg_toast%'
-          AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid=c.oid)
         ORDER BY 1,2
     """).fetchall()
     return [(row[0], row[1]) for row in rows]
@@ -285,7 +284,7 @@ def _fingerprint_table(conn, schema: str, table: str, chunk_rows: int, heartbeat
         ordering = sql.SQL('to_jsonb(t)::text COLLATE "C"')
         order_mode = "canonical_row_sort"
     statement = sql.SQL(
-        "COPY (SELECT to_jsonb(t)::text FROM {} AS t ORDER BY {}) TO STDOUT"
+        "COPY (SELECT to_jsonb(t)::text FROM ONLY {} AS t ORDER BY {}) TO STDOUT"
     ).format(sql.Identifier(schema, table), ordering)
     chunks = []
     current = hashlib.sha256()
