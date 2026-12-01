@@ -1,4 +1,4 @@
-# CONDUIT — Enterprise Data Migration Platform
+# Conduit — PostgreSQL Data Migration Platform
 
 CONDUIT is a PostgreSQL-to-PostgreSQL migration workbench using Next.js 15, React 19, Tailwind, FastAPI, SQLAlchemy, Psycopg 3, and PostgreSQL. Its workflow is **projects → database connections → discovery → migration planning → preflight → pg_dump → durable archive → pg_restore → validation**.
 
@@ -19,22 +19,22 @@ Browser (Next.js) → Auth0 session/server actions → FastAPI /api/v1 (JWT RS25
 | Frontend | http://localhost:3000 |
 | Backend | http://localhost:8000 |
 | Swagger | http://localhost:8000/docs |
-| Metadata DB | localhost:5433 |
-| Sample source DB | localhost:5434 |
-| Sample destination DB | localhost:5435 |
+| Metadata DB | Configured PostgreSQL endpoint |
+| Source DB | Configured PostgreSQL endpoint (e.g. Neon or Supabase) |
+| Destination DB | Configured PostgreSQL endpoint (e.g. Neon or Supabase) |
 
 ## How the migration works (native PostgreSQL pipeline)
 
 1. **Authentication and project scope:** existing Auth0 RS256/JWKS validation, project ownership checks, and encrypted connection records are retained unchanged.
 2. **Discovery and planning:** existing catalog discovery supplies source table candidates, relation sizes, and metadata. Plans require all discovered regular source tables to be selected. The archive covers the complete database, including functions, types, sequences, views, extension declarations and other dependencies. Native restore preserves source schema/table names and column definitions; the legacy column-mapping editor is informational and is not applied.
-3. **Preflight:** worker checks source/destination reachability, PostgreSQL major-version compatibility, encoding and collation compatibility, and destination object conflicts. Unrelated destination objects are retained. Existing destination objects are never silently dropped or overwritten.
+3. **Preflight:** worker checks source/destination reachability, PostgreSQL major-version compatibility, encoding and collation compatibility, and destination object conflicts. Unrelated destination objects are retained. Same-name conflicts fail during restore by default; the engine does not silently overwrite them.
 4. **Dump:** worker executes parallel `pg_dump --format=directory --jobs=N` for the complete database. The plan's regular-table selection is a coverage check, not a subset filter; complete dumps preserve functions, types, sequences, views, extensions, and other dependencies. Credentials are passed through a short-lived private pgpass file, never command-line arguments. PostgreSQL's parallel dump workers use a consistent exported snapshot.
 5. **Artifact:** the directory archive is stored beneath `CONDUIT_ARTIFACT_ROOT/<run-id>/archive`. Metadata PostgreSQL stores its URI, byte size, SHA-256 checksum, file manifest, and lifecycle state. A completed artifact is reused after restore failure; workers must share the configured artifact directory.
 6. **Restore:** worker executes `pg_restore --format=directory --jobs=N --exit-on-error`. First attempts do not use destructive flags. Restore conflicts fail by default. Destructive replacement is only enabled through an explicit conflict policy; retries never implicitly authorize destructive cleanup.
 7. **Durable state and recovery:** each run has persisted preflight/dump/restore stage records, attempt counters, start/finish/heartbeat timestamps, exit codes, metrics and bounded error output. Worker leases are coordinated using metadata PostgreSQL `FOR UPDATE SKIP LOCKED`. Expired workers are requeued; a completed dump is not repeated.
 8. **Cancellation:** cancellation is recorded in metadata PostgreSQL and the worker terminates the PostgreSQL CLI process group. The run is marked cancelled only after the subprocess exits.
 9. **Metrics:** source selected relation footprint, archive bytes, restored database size, dump/restore durations and archive MiB/s are recorded separately. Physical relation bytes and logical archive bytes are different measurements and must not be interpreted as equal.
-10. **Validation:** this implementation stage completes after successful restore and reports validation as pending. The independent layered object/data/sequence validation engine remains the next implementation stage; a successful restore is not yet a full correctness certification.
+10. **Validation:** an independent post-restore stage compares database objects, table data fingerprints and sequence state, producing a durable validation report.
 
 The native pipeline is PostgreSQL-to-PostgreSQL logical archive migration. It is not CDC/continuous replication and does not provide zero-downtime cutover. The archive contains PostgreSQL extension declarations, not extension binaries; install compatible extension packages on the destination server before production runs.
 ## Setup (Windows PowerShell)
@@ -67,17 +67,15 @@ Edit frontend/.env.local with your Auth0 client ID/secret and a new random AUTH0
 
 Use your existing metadata PostgreSQL server (managed through pgAdmin if desired), and register source/destination endpoints such as Neon and Supabase in the application. pgAdmin is a database client, not the database server. Use provider-required SSL settings.
 
-### 3. Install backend and migrate metadata schema
+### 3. Install backend
 ~~~powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-alembic current
-alembic heads
 ~~~
-Alembic upgrades run automatically when the API or worker starts. A PostgreSQL advisory lock serializes concurrent startup upgrades; a migration failure prevents that process from starting.
+Alembic upgrades run automatically when the API or worker starts. A PostgreSQL advisory lock serializes concurrent startup upgrades; a migration failure prevents that process from starting. You do not need to run `alembic upgrade head` after pulling updates.
 
 ### 4. Install frontend
 In another terminal:
@@ -111,21 +109,18 @@ npm run dev
 
 Visit http://localhost:3000 and sign in with Auth0. Open Dashboard → Migration planning. Swagger: http://localhost:8000/docs.
 
-## Test a sample migration
+## Run a migration
 
-1. Create a project.
-2. Source connection: localhost:5434, database source_db, user source_user, password source_pass_123.
-3. Destination connection: localhost:5435, database destination_db, user destination_user, password destination_pass_123.
-4. Test connections and run discovery on both.
-5. Create plan; select regular tables; review/edit mappings; save and validate.
-6. The destination may contain unrelated objects. Same-name conflicts fail by default; do not enable destructive replacement without a backup and explicit approval.
-7. Start the native migration and inspect preflight, dump, artifact, and restore stages. On retry, a completed archive is reused.
-8. Verify destination using SQL client:
-~~~sql
-SELECT COUNT(*) FROM public.customers;
-SELECT * FROM public.customers LIMIT 10;
-~~~
-Use actual selected table/schema names. Sample credentials are local Docker-only.
+1. Sign in and create a project.
+2. Register the source PostgreSQL connection and destination PostgreSQL connection. Use each provider's connection URI/host, database, username, password and SSL requirements.
+3. Test both connections and run discovery.
+4. Create and validate a migration plan.
+5. Confirm the source database is the intended migration scope. The native archive workflow migrates the complete database; selecting all discovered regular tables is a coverage check.
+6. Review the destination conflict policy. Unrelated existing destination objects are retained. Same-name object conflicts fail by default. Explicit `replace` mode is destructive and must only be used after a backup. Dependency-safe `skip` mode is not currently available.
+7. Start the migration and monitor preflight, dump, artifact, restore and validation stages.
+8. Review the validation report before directing application traffic to the destination.
+
+Use dedicated non-production databases when first testing a provider connection. Do not use production databases for integration tests or destructive replacement experiments.
 
 ## API/authentication
 
