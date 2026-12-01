@@ -84,3 +84,24 @@ def test_toolchain_honors_archive_dump_major_on_resume(monkeypatch):
 
     assert pair.dump_version[0] == 16
     assert pair.restore_version[0] == 16
+
+
+def test_toolchain_distinguishes_postgresql_96_from_95(monkeypatch):
+    paths = {
+        "pg_dump": ["/pg/9.5/pg_dump", "/pg/9.6/pg_dump"],
+        "pg_restore": ["/pg/9.5/pg_restore", "/pg/9.6/pg_restore"],
+    }
+    versions = {
+        "/pg/9.5/pg_dump": (9, 5, 24),
+        "/pg/9.6/pg_dump": (9, 6, 24),
+        "/pg/9.5/pg_restore": (9, 5, 24),
+        "/pg/9.6/pg_restore": (9, 6, 24),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    with pytest.raises(postgres_tools.PostgreSQLToolError, match="downgrade"):
+        postgres_tools.resolve_postgres_toolchain(906, 905)
+
+    pair = postgres_tools.resolve_postgres_toolchain(906, 906)
+    assert pair.dump_version == (9, 6, 24)
