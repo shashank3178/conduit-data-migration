@@ -293,12 +293,21 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             run_dir.mkdir(parents=True, exist_ok=True)
             if archive_path.exists():
                 shutil.rmtree(archive_path)
-            artifact = MigrationArtifact(
-                run_id=run_id, storage_uri=str(archive_path), archive_format="directory",
-                state="writing", bytes=0, manifest={}, cleanup_state="retained",
-            )
             with SessionLocal() as db:
-                db.add(artifact)
+                artifact = db.query(MigrationArtifact).filter_by(run_id=run_id).one_or_none()
+                if artifact is None:
+                    artifact = MigrationArtifact(
+                        run_id=run_id, storage_uri=str(archive_path), archive_format="directory",
+                        state="writing", bytes=0, manifest={}, cleanup_state="retained",
+                    )
+                    db.add(artifact)
+                else:
+                    artifact.storage_uri = str(archive_path)
+                    artifact.state = "writing"
+                    artifact.bytes = 0
+                    artifact.manifest = {}
+                    artifact.checksum_sha256 = None
+                    artifact.completed_at = None
                 db.commit()
                 db.refresh(artifact)
                 current = db.get(MigrationRun, run_id)
@@ -346,8 +355,10 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
         stage_record = _stage_start(db, run, "restore")
-        restore_attempts = db.query(MigrationRunStage).filter_by(
-            run_id=run_id, stage="restore", status="interrupted"
+        restore_attempts = db.query(MigrationRunStage).filter(
+            MigrationRunStage.run_id == run_id,
+            MigrationRunStage.stage == "restore",
+            MigrationRunStage.status.in_(("interrupted", "failed")),
         ).count()
         restore_options = RestoreOptions(
             archive_directory=archive_path,
