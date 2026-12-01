@@ -155,7 +155,7 @@ def get_run_validation(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.U
         "status": run.validation_status,
         "mismatch_rows": run.mismatch_rows,
         "report": event.details.get("validation") if event and isinstance(event.details, dict) else None,
-        "last_error": failed_event.details if failed_event and isinstance(failed_event.details, dict) else None,
+        "last_error": failed_event.details if run.validation_status == "error" and failed_event and isinstance(failed_event.details, dict) else None,
     }
 
 @router.get("/{run_id}/events", response_model=list[MigrationRunEventResponse])
