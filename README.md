@@ -79,7 +79,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-alembic upgrade head
+alembic upgrade heads
 alembic current
 alembic heads
 ~~~
