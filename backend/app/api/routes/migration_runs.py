@@ -50,8 +50,8 @@ def start_run(
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     plan = get_plan(db, user, project_id, plan_id)
-    if plan.status not in {"ready", "schema_prepared"}:
-        raise HTTPException(status_code=409, detail="Validate the plan and prepare destination tables before starting execution.")
+    if plan.status != "ready":
+        raise HTTPException(status_code=409, detail="Validate the native migration plan before starting execution.")
     selected = db.query(MigrationPlanTable).filter_by(plan_id=plan.id, selected=True).all()
     if not selected:
         raise HTTPException(status_code=422, detail="Select at least one source table.")
