@@ -341,7 +341,7 @@ def download_run_report_csv(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: u
 def resume_run(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     run = _owned_run(db, user, project_id, plan_id, run_id)
     if run.status not in {"failed", "cancelled"}:
-        raise HTTPException(status_code=409, detail="Only failed or cancelled runs can be resumed. Row-level failures remain quarantined; start a new run after correcting them.")
+        raise HTTPException(status_code=409, detail="Only failed or cancelled runs can be resumed. The native pipeline reuses a completed dump artifact when one is available.")
     run.status = "queued"
     run.finished_at = None
     run.error_message = None
