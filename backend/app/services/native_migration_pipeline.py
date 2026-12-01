@@ -115,7 +115,7 @@ def _stage_finish(db: Session, run: MigrationRun, stage_record: MigrationRunStag
     db.commit()
 
 
-def _stage_fail(db: Session, run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: Exception) -> None:
+def _stage_fail(run_id: uuid.UUID, stage_record: MigrationRunStage | None, exc: Exception) -> None:
     with SessionLocal() as db:
         run = db.get(MigrationRun, run_id)
         if run is None:
@@ -576,4 +576,4 @@ def execute_native_run(run_id: uuid.UUID, worker_id: str | None = None) -> None:
             db.commit()
     except Exception as exc:
         logger.exception("Native migration run %s failed", run_id)
-        _stage_fail(db, run_id, stage_record, exc)
+        _stage_fail(run_id, stage_record, exc)
