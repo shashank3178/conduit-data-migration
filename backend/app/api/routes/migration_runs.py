@@ -163,11 +163,19 @@ def get_run_validation(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.U
         run_id=run.id, event_type="validation_finished"
     ).order_by(MigrationRunEvent.created_at.desc()).first()
     event_details = event.details if event and isinstance(event.details, dict) else {}
+    legacy_failed_event = db.query(MigrationRunEvent).filter_by(
+        run_id=run.id, event_type="validation_failed"
+    ).order_by(MigrationRunEvent.created_at.desc()).first()
+    legacy_error = legacy_failed_event.details if legacy_failed_event and isinstance(legacy_failed_event.details, dict) else None
     return {
         "status": run.validation_status,
         "mismatch_rows": run.mismatch_rows,
         "report": event_details.get("validation"),
-        "last_error": ({"message": event_details.get("error")} if run.validation_status in {"error", "failed"} and event_details.get("error") else None),
+        "last_error": (
+            {"message": event_details.get("error")}
+            if run.validation_status in {"error", "failed"} and event_details.get("error")
+            else legacy_error if run.validation_status == "error" else None
+        ),
     }
 
 @router.get("/{run_id}/events", response_model=list[MigrationRunEventResponse])
