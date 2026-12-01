@@ -1,5 +1,7 @@
 import subprocess
-from pathlib import Path\nfrom types import SimpleNamespace\n
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from app.schemas.migration_run import MigrationRunCreate
