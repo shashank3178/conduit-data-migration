@@ -50,7 +50,7 @@ Never silently drop or truncate destination objects.
 - Default format: directory archive (pg_dump -Fd) for parallel dump and per-table artifacts.
 - Use pg_dump --jobs=N only with directory format.
 - Custom format (-Fc) for portable/single-stream cases; pg_restore can parallelize custom archives.
-- Capture tool version, redacted arguments, exit code, duration, archive bytes, object manifest and stderr.
+- Capture tool version, redacted arguments, exit code, duration, archive bytes, object manifest and stderr. The first implementation dumps the complete database (no `--table` filter) to preserve dependencies; a future schema/object subset mode needs dependency-aware TOC selection.
 - Coordinate exported snapshots for parallel workers when consistent snapshot semantics are required. Document DDL/long-running transaction implications.
 - Include schema, data, indexes, constraints, triggers, sequences and large objects according to plan.
 - Ownership/ACL handling must be an explicit cross-environment policy.
