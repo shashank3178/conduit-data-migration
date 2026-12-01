@@ -191,7 +191,7 @@ export default function MigrationPlanningClient({
     if (!planId) return;
     await run(() => validateMigrationPlan(projectId, planId), (result: any) => {
       setValidation(result);
-      setNotice(result.valid ? "Plan validation passed." : "Resolve the validation errors before preparing the destination schema.");
+      setNotice(result.valid ? "Plan validation passed." : "Resolve the validation errors before queueing the native migration.");
       setPlans((current) => current.map((plan) => plan.id === planId ? { ...plan, status: result.valid ? "ready" : "draft" } : plan));
     });
   }
@@ -275,7 +275,7 @@ export default function MigrationPlanningClient({
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button disabled={busy || !projectId || !sourceId || !destinationId || sourceId === destinationId} onClick={createPlan} className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">Create migration plan</button>
-          <span className="text-xs text-slate-500">Both connections must have completed Phase 3 discovery.</span>
+          <span className="text-xs text-slate-500">Both connections must have completed database discovery.</span>
         </div>
         {connections.length === 0 && <p className="mt-3 text-sm text-amber-700">No database connections found for this project.</p>}
         {!planId && error && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
