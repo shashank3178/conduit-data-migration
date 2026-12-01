@@ -190,7 +190,7 @@ def _stage(db: Session, run: MigrationRun, name: str):
     return record
 
 
-def _persist_progress(run_id: uuid.UUID, stage_id: uuid.UUID, line: str, started: float, last_count: int | None):
+def _persist_progress(run_id: uuid.UUID, stage_id: uuid.UUID, line: str, started: float, last_count: int | None, base_metrics: dict | None = None):
     from datetime import UTC, datetime
     from app.models.migration_pipeline import MigrationRunStage
 
@@ -316,7 +316,7 @@ def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnec
                 except queue.Empty:
                     pass
                 if time.monotonic() - last_persist >= 5:
-                    _persist_progress(run_id, stage_id, last_line, started, last_count)
+                    _persist_progress(run_id, stage_id, last_line, started, last_count, progress_metrics)
                     last_persist = time.monotonic()
             thread.join(timeout=5)
             code = process.returncode
