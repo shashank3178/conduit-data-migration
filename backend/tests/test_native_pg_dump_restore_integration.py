@@ -1,6 +1,7 @@
 # ruff: noqa: I001 -- preserve explicit stdlib/third-party/project import sections
 import os
 import shutil
+import subprocess
 import uuid
 
 import psycopg
@@ -42,6 +43,14 @@ def test_directory_dump_restore_preserves_database_objects_and_data(tmp_path):
         host=host, port=port, dbname="postgres", user=username,
         password=password, sslmode=sslmode, autocommit=True,
     )
+    server_major = int(admin.execute("SHOW server_version_num").fetchone()[0]) // 10000
+    dump_version = subprocess.run(["pg_dump", "--version"], capture_output=True, text=True, check=True).stdout
+    restore_version = subprocess.run(["pg_restore", "--version"], capture_output=True, text=True, check=True).stdout
+    dump_major = int(dump_version.rsplit(" ", 1)[-1].split(".", 1)[0])
+    restore_major = int(restore_version.rsplit(" ", 1)[-1].split(".", 1)[0])
+    if dump_major != server_major or restore_major != server_major:
+        admin.close()
+        pytest.skip("PostgreSQL client and server major versions must match for archive integration tests.")
     try:
         admin.execute(f'CREATE DATABASE "{source_db}"')
         admin.execute(f'CREATE DATABASE "{target_db}"')
