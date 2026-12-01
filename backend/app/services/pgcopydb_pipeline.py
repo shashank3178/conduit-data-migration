@@ -184,7 +184,7 @@ def _cancel_requested(run_id: uuid.UUID) -> bool:
 
 
 def _execute_pgcopydb(run_id: uuid.UUID, executable: str, source: DatabaseConnection,
-                      target: DatabaseConnection, options: dict, workdir: Path, resume: bool):
+                      target: DatabaseConnection, options: dict, workdir: Path, resume: bool, stage_id: uuid.UUID):
     max_connections, active_connections, reserved = _capacity(target)
     headroom = max(1, max_connections - active_connections - reserved - 2)
     cpu_limit = max(1, os.cpu_count() or 1)
@@ -351,7 +351,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         resume = workdir.exists() and any(workdir.iterdir())
         metrics = _execute_pgcopydb(run_id, executable, source, target, {
             **options, "pgcopydb_version": version,
-        }, workdir, resume)
+        }, workdir, resume, stage_id)
         with SessionLocal() as db:
             run = db.get(MigrationRun, run_id)
             stage = db.get(MigrationRunStage, stage_id)
