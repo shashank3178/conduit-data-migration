@@ -84,6 +84,10 @@ This validation is exact for the mapped columns and primary-key ordering. It sca
 - POST .../runs/{run_id}/resume — resume failed/cancelled run from persisted checkpoint
 - POST .../runs/{run_id}/cancel — request cooperative cancellation
 
+## Destination conflict behaviour
+
+The native archive restore allows unrelated existing destination objects. Same-name conflicts fail by default and are surfaced in the run diagnostics. An explicitly configured replace policy uses destructive pg_restore clean semantics. Dependency-safe skip-on-conflict is not yet implemented; do not suppress restore errors because dependent objects may be left inconsistent.
+
 ## Operational checks
 
 From backend/:
@@ -91,7 +95,6 @@ From backend/:
 ~~~powershell
 ruff check app tests
 pytest -q
-alembic upgrade head
 alembic current
 alembic heads
 ~~~
