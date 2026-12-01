@@ -350,10 +350,17 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
                    current_setting('superuser_reserved_connections')::int
         """).fetchone()
 
+    compatibility_warnings = []
     if source_info[1] != destination_info[1]:
-        raise ValueError("Source and destination database encodings differ.")
+        compatibility_warnings.append(
+            f"Database encoding differs ({source_info[1]} -> {destination_info[1]}). "
+            "PostgreSQL converts text during restore; characters not representable at the destination will fail restore."
+        )
     if source_info[2] != destination_info[2]:
-        raise ValueError("Source and destination database collations differ.")
+        compatibility_warnings.append(
+            f"Database collation differs ({source_info[2]} -> {destination_info[2]}). "
+            "String ordering and comparison semantics may differ after migration."
+        )
     if unreadable_tables:
         raise ValueError(f"Source role cannot SELECT from {unreadable_tables} regular table(s); pg_dump requires read access.")
     if unreadable_sequences:
@@ -363,8 +370,21 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
             f"Source database contains {foreign_tables} foreign table(s). Foreign table data is not included by default; "
             "detach or separately migrate foreign data before using the native archive pipeline."
         )
-    if not destination_info[5]:
-        raise ValueError("Destination role requires CREATE privilege on the target database.")
+    missing_schemas = sorted(source_schemas - set(destination_schema_rights))
+    schemas_without_create = sorted(
+        schema for schema in source_schemas
+        if schema in destination_schema_rights and not destination_schema_rights[schema]
+    )
+    if schemas_without_create:
+        raise ValueError(
+            "Destination role lacks CREATE privilege on source schemas: "
+            + ", ".join(schemas_without_create[:30])
+        )
+    if missing_schemas and not destination_info[5]:
+        raise ValueError(
+            "Destination role needs CREATE privilege on the database to create source schemas: "
+            + ", ".join(missing_schemas[:30])
+        )
     incompatible_extensions = []
     for name, version in source_extensions.items():
         installed_version = installed_extensions.get(name)
@@ -405,6 +425,9 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "source_sequences_without_select": unreadable_sequences,
         "source_foreign_tables": foreign_tables,
         "source_extensions": source_extensions,
+        "source_schemas": sorted(source_schemas),
+        "destination_schemas_without_create": schemas_without_create,
+        "compatibility_warnings": compatibility_warnings,
         "source_referenced_roles": sorted(source_referenced_roles),
         "missing_destination_roles": sorted(source_referenced_roles - destination_roles),
         "ownership_mode": ownership_mode,
