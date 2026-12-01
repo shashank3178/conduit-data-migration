@@ -105,3 +105,16 @@ def test_toolchain_distinguishes_postgresql_96_from_95(monkeypatch):
 
     pair = postgres_tools.resolve_postgres_toolchain(906, 906)
     assert pair.dump_version == (9, 6, 24)
+
+
+def test_single_tool_resolver_selects_lowest_compatible_binary(monkeypatch):
+    paths = ["/pg/13/pg_dump", "/pg/15/pg_dump", "/pg/16/pg_dump"]
+    versions = {
+        "/pg/13/pg_dump": (13, 0, 0),
+        "/pg/15/pg_dump": (15, 0, 0),
+        "/pg/16/pg_dump": (16, 0, 0),
+    }
+    monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda _name: paths)
+    monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
+
+    assert postgres_tools.resolve_postgres_tool("pg_dump", minimum_major=14) == "/pg/15/pg_dump"
