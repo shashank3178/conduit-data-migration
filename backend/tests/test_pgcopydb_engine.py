@@ -6,7 +6,9 @@ import pytest
 
 from app.schemas.migration_run import MigrationRunCreate
 from app.services.migration_engines import ENGINE_CAPABILITIES, is_supported_engine, select_engine
-from app.services.pgcopydb_pipeline import (\n    _check_pgcopydb_server_compatibility, _pguri, _private_pgpass, resolve_pgcopydb,\n)
+from app.services.pgcopydb_pipeline import (
+    _check_pgcopydb_server_compatibility, _pguri, _private_pgpass, resolve_pgcopydb,
+)
 
 
 def test_pgcopydb_engine_is_registered_and_full_database():
