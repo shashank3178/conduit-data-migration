@@ -15,6 +15,7 @@ from app.models.migration_metrics import (
     MigrationTableMetric,
 )
 from app.models.migration_plan import MigrationColumnMapping, MigrationPlanTable
+from app.models.migration_pipeline import MigrationArtifact, MigrationRunStage
 from app.models.migration_run import (
     MigrationRowError,
     MigrationRun,
@@ -99,6 +100,50 @@ def get_run_tables(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
 def get_run_errors(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _owned_run(db, user, project_id, plan_id, run_id)
     return db.query(MigrationRowError).filter_by(run_id=run_id).order_by(MigrationRowError.created_at).limit(5000).all()
+
+
+@router.get("/{run_id}/pipeline")
+def get_run_pipeline(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
+                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    run = _owned_run(db, user, project_id, plan_id, run_id)
+    stages = db.query(MigrationRunStage).filter_by(run_id=run.id).order_by(
+        MigrationRunStage.created_at.asc()
+    ).all()
+    artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
+    return {
+        "pipeline_version": run.pipeline_version,
+        "stage": run.stage,
+        "stage_attempt": run.stage_attempt,
+        "source_size_bytes": run.source_size_bytes,
+        "archive_size_bytes": run.archive_size_bytes,
+        "restored_size_bytes": run.restored_size_bytes,
+        "dump_duration_ms": run.dump_duration_ms,
+        "restore_duration_ms": run.restore_duration_ms,
+        "dump_throughput_mib_s": run.dump_throughput_mib_s,
+        "restore_throughput_mib_s": run.restore_throughput_mib_s,
+        "artifact": ({
+            "id": str(artifact.id),
+            "format": artifact.archive_format,
+            "state": artifact.state,
+            "bytes": artifact.bytes,
+            "checksum_sha256": artifact.checksum_sha256,
+            "manifest": artifact.manifest,
+            "completed_at": artifact.completed_at.isoformat() if artifact.completed_at else None,
+        } if artifact else None),
+        "stages": [{
+            "id": str(stage.id),
+            "stage": stage.stage,
+            "status": stage.status,
+            "attempt": stage.attempt,
+            "started_at": stage.started_at.isoformat() if stage.started_at else None,
+            "finished_at": stage.finished_at.isoformat() if stage.finished_at else None,
+            "heartbeat_at": stage.heartbeat_at.isoformat() if stage.heartbeat_at else None,
+            "exit_code": stage.exit_code,
+            "error_code": stage.error_code,
+            "error_message": stage.error_message,
+            "metrics": stage.metrics,
+        } for stage in stages],
+    }
 
 
 @router.get("/{run_id}/events", response_model=list[MigrationRunEventResponse])
@@ -266,6 +311,7 @@ def resume_run(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID, db:
     run.status = "queued"
     run.finished_at = None
     run.error_message = None
+    run.cancel_requested_at = None
     for table in db.query(MigrationRunTable).filter_by(run_id=run.id).all():
         if table.status != "completed":
             table.status = "queued"
