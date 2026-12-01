@@ -108,13 +108,13 @@ def resolve_postgres_tool(name: str, *, minimum_major: int | None = None) -> str
             version = _client_version(candidate)
         except PostgreSQLToolError:
             continue
-        if minimum_major is None or version[0] >= minimum_major:
+        if minimum_major is None or _release_major(version) >= minimum_major:
             compatible.append((version, candidate))
     if not compatible:
         discovered = []
         for path in candidates:
             try:
-                discovered.append(f"{Path(path).parent.name} ({_client_version(path)[0]})")
+                discovered.append(f"{Path(path).parent.name} ({_release_major(_client_version(path))})")
             except PostgreSQLToolError:
                 discovered.append(f"{Path(path).parent.name} (unusable)")
         found = ", ".join(discovered)
