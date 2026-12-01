@@ -97,3 +97,40 @@ def test_restore_builder_uses_filtered_toc_list(tmp_path):
     toc.write_text("1; 0 0 COMMENT - test\\n", encoding="utf-8")
     args = build_pg_restore_args(TARGET, RestoreOptions(archive, toc_list=toc))
     assert args[args.index("--use-list") + 1] == str(toc)
+
+
+def test_restore_builder_scopes_cleanup_to_archive_toc(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    toc = tmp_path / "restore.list"
+    toc.write_text("1; 0 0 TABLE public customers owner\\n", encoding="utf-8")
+    args = build_pg_restore_args(
+        TARGET,
+        RestoreOptions(archive, toc_list=toc, clean_objects=True),
+    )
+    assert "--clean" in args
+    assert "--if-exists" in args
+    assert args[args.index("--use-list") + 1] == str(toc)
+
+
+def test_restore_builder_can_preserve_owner_and_acl(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    args = build_pg_restore_args(
+        TARGET,
+        RestoreOptions(
+            archive,
+            ownership_mode="preserve",
+            privilege_mode="preserve",
+        ),
+    )
+    assert "--no-owner" not in args
+    assert "--no-acl" not in args
+
+
+def test_restore_builder_defaults_to_current_user_and_omits_acl(tmp_path):
+    archive = tmp_path / "dump"
+    archive.mkdir()
+    args = build_pg_restore_args(TARGET, RestoreOptions(archive))
+    assert "--no-owner" in args
+    assert "--no-acl" in args
