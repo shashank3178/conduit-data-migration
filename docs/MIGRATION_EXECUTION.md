@@ -141,3 +141,72 @@ Test both strategies, unchanged UPSERT rows, composite primary keys, invalid des
 - A worker is a separately managed process; deployment must supervise it and keep at least one worker online.
 - Retry is bounded for transient connection failures. Quarantined row errors are visible for diagnosis; correct the data/schema issue and start a new idempotent run to retry.
 - Foreign-key dependency scheduling, delete synchronization, full schema alteration, and multi-source conflict resolution are not implemented.
+
+
+## pgcopydb streaming execution (`pgcopydb_stream_v1`)
+
+The optional `pgcopydb_stream_v1` engine performs a full database clone using direct PostgreSQL COPY streams. It is a separate engine from `pg_dump_restore_v1`; both are full-database engines and neither uses the plan's selected-table checkboxes as a filter.
+
+### Install the runtime
+
+The API/worker host must have the external `pgcopydb` executable installed. The backend detects it with `CONDUIT_PGCOPYDB_PATH` first, then `PATH`, and validates it by running `pgcopydb --version`.
+
+- Debian/Ubuntu with the PostgreSQL PGDG repository configured: `sudo apt-get install pgcopydb`
+- macOS with Homebrew: `brew install pgcopydb`
+- Windows development: run the worker in WSL2 or on a Linux host. The upstream pgcopydb distribution does not provide a native Windows executable. Docker is not required.
+- Optional explicit executable: `CONDUIT_PGCOPYDB_PATH=/absolute/path/to/pgcopydb`
+
+The API can remain on Windows if the worker is operated separately on a supported Linux host, provided that host can reach metadata PostgreSQL, both endpoint databases, and the shared work directory.
+
+### Runtime settings
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `CONDUIT_PGCOPYDB_WORK_ROOT` | `storage/pgcopydb` | Durable per-run pgcopydb work directories; preserve this across worker restarts |
+| `CONDUIT_PGCOPYDB_TABLE_JOBS` | up to 8 | Default table COPY concurrency when the request uses 0 |
+| `CONDUIT_PGCOPYDB_INDEX_JOBS` | up to 8 | Default index concurrency when the request uses 0 |
+| `CONDUIT_PGCOPYDB_MAX_JOBS` | 16 | Upper bound for adaptive concurrent jobs |
+| `CONDUIT_PGCOPYDB_SPLIT_LARGER_THAN_BYTES` | 10 GiB | Server-side default split threshold; run-level setting takes precedence |
+| `CONDUIT_PGCOPYDB_REQUIREMENTS_FILE` | unset | Optional pgcopydb extension requirements JSON |
+
+The UI exposes table jobs, index jobs and large-table split threshold. A value of 0 for either job count selects the configured adaptive default. Effective concurrency is capped using destination connection headroom and CPU limits. pgcopydb internally schedules COPY workers, index/constraint workers and restore workers; these settings are upper bounds, not promises of simultaneous database connections.
+
+### What it does
+
+- Copies table data using direct COPY streams rather than a per-table application buffer or intermediate table-data archive.
+- Runs independent table COPY tasks concurrently.
+- Splits oversized tables into multiple non-overlapping work units using pgcopydb's supported split strategy.
+- Builds indexes and constraints concurrently after their table data is ready.
+- Restores schema pre-data and post-data, sequences, large objects and supported database objects as part of the clone.
+- Uses pgcopydb's built-in TimescaleDB and Citus extension hooks when those extensions are detected. Both source and destination must have the relevant extension installed. The preflight fails when a source extension is missing on the destination; provider-specific extension packages and privileges remain prerequisites.
+- Persists the pgcopydb work directory and log per migration run. Progress messages and heartbeats are written to migration events and stage metrics.
+
+Connection credentials are passed to pgcopydb through its documented source/target URI environment variables, not command-line arguments. The environment is scoped to the child process; do not enable shell command tracing on production workers.
+
+### Cross-major compatibility
+
+Unlike archive-client compatibility, pgcopydb transfers logical PostgreSQL data and is intended for migrations between PostgreSQL major versions. The engine detects and records both server versions and does not require equality. This does not guarantee every schema feature, extension, collation, cast or provider-specific object is compatible. The destination must have compatible extensions installed and destination-side schema privileges. Always run a rehearsal migration and application validation before cutover.
+
+### Failure recovery and consistency
+
+The same per-run work directory is reused on retry. When pgcopydb's SQLite work catalog exists, the worker invokes `pgcopydb clone --resume --not-consistent`; completed table/index work is reused and an interrupted COPY transaction is retried. The pgcopydb log is retained for diagnostics.
+
+Important: pgcopydb requires `--not-consistent` for resume after the original exported snapshot is gone. A resumed run can therefore use a newer source snapshot for remaining work. For a strict point-in-time copy, quiesce source writes for the full migration or use a separately designed CDC/cutover workflow. Phase 3 does not enable `--follow` or promise zero-downtime replication.
+
+The destination database must already exist. `fail` is the default conflict policy. `replace` enables pgcopydb's `--drop-if-exists` behaviour and is destructive; back up the destination and review the objects before selecting it. The engine never enables replacement implicitly during recovery.
+
+### Example run request
+
+```json
+{
+  "pipeline_version": "pgcopydb_stream_v1",
+  "conflict_policy": "fail",
+  "ownership_mode": "current_user",
+  "privilege_mode": "omit",
+  "table_jobs": 0,
+  "index_jobs": 0,
+  "split_tables_larger_than_bytes": 10737418240
+}
+```
+
+The existing `pg_dump_restore_v1` engine remains the default and continues to use its archive artifact, restore and validation workflow. pgcopydb runs do not produce a directory dump artifact; inspect their stage metrics and retained work-directory log instead.
