@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import time
+from types import SimpleNamespace
 import uuid
 from datetime import UTC, datetime
 
@@ -217,7 +218,7 @@ def _primary_key_columns(conn, schema: str, table: str) -> list[str]:
     """, (schema, table)).fetchall()]
 
 
-def _fingerprint_table(conn, schema: str, table: str, chunk_rows: int) -> dict:
+def _fingerprint_table(conn, schema: str, table: str, chunk_rows: int, heartbeat=None) -> dict:
     keys = _primary_key_columns(conn, schema, table)
     if keys:
         ordering = sql.SQL(", ").join(sql.Identifier(key) for key in keys)
@@ -240,6 +241,8 @@ def _fingerprint_table(conn, schema: str, table: str, chunk_rows: int) -> dict:
             in_chunk += 1
             total += 1
             if in_chunk >= chunk_rows:
+                if heartbeat:
+                    heartbeat({"table": f"{schema}.{table}", "rows_in_table": total})
                 chunks.append({"partition": len(chunks), "rows": in_chunk, "sha256": current.hexdigest()})
                 current = hashlib.sha256()
                 in_chunk = 0
@@ -275,6 +278,7 @@ def validate_databases(source_record, destination_record, *, chunk_rows: int | N
     chunk_rows = chunk_rows or max(1, int(os.getenv(
         "CONDUIT_VALIDATION_CHUNK_ROWS", str(DEFAULT_FINGERPRINT_CHUNK_ROWS)
     )))
+    started_at = datetime.now(UTC)
     started = time.monotonic()
     with _connect(source_record, "Conduit validation source") as source, _connect(
         destination_record, "Conduit validation destination"
@@ -292,8 +296,8 @@ def validate_databases(source_record, destination_record, *, chunk_rows: int | N
         for index, (schema, table) in enumerate(source_tables, start=1):
             if (schema, table) not in destination_tables:
                 continue
-            source_fp = _fingerprint_table(source, schema, table, chunk_rows)
-            destination_fp = _fingerprint_table(destination, schema, table, chunk_rows)
+            source_fp = _fingerprint_table(source, schema, table, chunk_rows, heartbeat=heartbeat)
+            destination_fp = _fingerprint_table(destination, schema, table, chunk_rows, heartbeat=heartbeat)
             data_totals["source_rows"] += source_fp["rows"]
             data_totals["destination_rows"] += destination_fp["rows"]
             data_totals["tables_compared"] += 1
@@ -338,7 +342,7 @@ def validate_databases(source_record, destination_record, *, chunk_rows: int | N
     passed = object_ok and data_ok and sequences_ok
     return {
         "status": "passed" if passed else "failed",
-        "started_at": datetime.now(UTC).isoformat(),
+        "started_at": started_at.isoformat(),
         "duration_ms": max(1, round((time.monotonic() - started) * 1000)),
         "checks": {
             "objects": {"status": "passed" if object_ok else "failed", **object_report},
@@ -363,13 +367,19 @@ def execute_native_validation(run_id: uuid.UUID, worker_id: str | None = None) -
         if active and active.heartbeat_at and (datetime.now(UTC) - active.heartbeat_at).total_seconds() < 1800:
             return
         plan = db.get(MigrationPlan, run.plan_id)
-        source = db.get(DatabaseConnection, plan.source_connection_id) if plan else None
-        destination = db.get(DatabaseConnection, plan.destination_connection_id) if plan else None
+        source_record = db.get(DatabaseConnection, plan.source_connection_id) if plan else None
+        destination_record = db.get(DatabaseConnection, plan.destination_connection_id) if plan else None
+        source = SimpleNamespace(**{key: getattr(source_record, key) for key in ("host", "port", "database", "username", "password_encrypted", "sslmode")}) if source_record else None
+        destination = SimpleNamespace(**{key: getattr(destination_record, key) for key in ("host", "port", "database", "username", "password_encrypted", "sslmode")}) if destination_record else None
         if not source or not destination:
             run.validation_status = "error"
             run.error_message = "Validation could not load source/destination connection records."
             db.commit()
             return
+        if active:
+            active.status = "interrupted"
+            active.finished_at = datetime.now(UTC)
+            active.error_code = "VALIDATION_WORKER_INTERRUPTED"
         attempt = db.query(MigrationRunStage).filter_by(run_id=run_id, stage="validation").count() + 1
         stage = MigrationRunStage(
             run_id=run_id, stage="validation", status="running", attempt=attempt,
