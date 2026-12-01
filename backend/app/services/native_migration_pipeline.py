@@ -6,7 +6,6 @@ It reuses the existing authenticated plan and encrypted connection records.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import shutil
@@ -16,7 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
-from psycopg import sql
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
