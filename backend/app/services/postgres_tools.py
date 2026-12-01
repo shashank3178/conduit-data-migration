@@ -1,8 +1,4 @@
-"""Safe subprocess boundary for PostgreSQL native client tools.
-
-The module deliberately contains no migration orchestration. It owns executable
-discovery, credential-file lifetime, process execution and sanitized diagnostics.
-"""
+"""Safe subprocess boundary for PostgreSQL native client tools."""
 from __future__ import annotations
 
 import os
@@ -31,6 +27,7 @@ class PostgreSQLCredentials:
     database: str
     username: str
     password: str
+    sslmode: str = "prefer"
 
 
 @dataclass(frozen=True)
@@ -105,7 +102,7 @@ def run_postgres_tool(
     env.pop("PGPASSWORD", None)
     env.pop("PGPASSFILE", None)
     env["PGCONNECT_TIMEOUT"] = env.get("PGCONNECT_TIMEOUT", "10")
-    env["PGSSLMODE"] = env.get("PGSSLMODE", "prefer")
+    env["PGSSLMODE"] = credentials.sslmode
 
     with temporary_pgpass(credentials) as passfile:
         env["PGPASSFILE"] = passfile
