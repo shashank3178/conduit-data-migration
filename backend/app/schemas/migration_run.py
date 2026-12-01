@@ -74,6 +74,19 @@ class MigrationRunResponse(BaseModel):
     finished_at: datetime | None
     created_at: datetime
 
+    pipeline_version: str = "row_copy"
+    stage: str = "queued"
+    stage_attempt: int = 0
+    source_size_bytes: int = 0
+    archive_size_bytes: int = 0
+    restored_size_bytes: int = 0
+    dump_duration_ms: int = 0
+    restore_duration_ms: int = 0
+    dump_throughput_mib_s: float | None = None
+    restore_throughput_mib_s: float | None = None
+    artifact_id: uuid.UUID | None = None
+    worker_id: str | None = None
+
 class MigrationRunEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
