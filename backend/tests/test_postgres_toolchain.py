@@ -19,7 +19,7 @@ def test_toolchain_prefers_lowest_compatible_dump_and_restore(monkeypatch):
     monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
-    pair = postgres_tools.resolve_postgres_toolchain(15, 17)
+    pair = postgres_tools.resolve_postgres_toolchain(1500, 1700)
 
     assert pair.pg_dump == "/pg/15/pg_dump"
     assert pair.pg_restore == "/pg/15/pg_restore"
@@ -47,7 +47,7 @@ def test_toolchain_uses_intermediate_client_when_source_major_missing(monkeypatc
 
 def test_toolchain_rejects_downgrade(monkeypatch):
     with pytest.raises(postgres_tools.PostgreSQLToolError, match="downgrade"):
-        postgres_tools.resolve_postgres_toolchain(16, 15)
+        postgres_tools.resolve_postgres_toolchain(1600, 1500)
 
 
 def test_toolchain_reports_missing_compatible_binary(monkeypatch):
@@ -63,7 +63,7 @@ def test_toolchain_reports_missing_compatible_binary(monkeypatch):
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
     with pytest.raises(postgres_tools.PostgreSQLToolError, match="No compatible PostgreSQL client pair"):
-        postgres_tools.resolve_postgres_toolchain(15, 16)
+        postgres_tools.resolve_postgres_toolchain(1500, 1600)
 
 
 def test_toolchain_honors_archive_dump_major_on_resume(monkeypatch):
@@ -80,7 +80,7 @@ def test_toolchain_honors_archive_dump_major_on_resume(monkeypatch):
     monkeypatch.setattr(postgres_tools, "_candidate_tool_paths", lambda name: paths[name])
     monkeypatch.setattr(postgres_tools, "_client_version", lambda path: versions[path])
 
-    pair = postgres_tools.resolve_postgres_toolchain(14, 16, minimum_dump_major=16)
+    pair = postgres_tools.resolve_postgres_toolchain(1400, 1600, minimum_dump_major=1600)
 
     assert pair.dump_version[0] == 16
     assert pair.restore_version[0] == 16
