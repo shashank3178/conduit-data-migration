@@ -200,6 +200,8 @@ def get_run_report(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
     tables = db.query(MigrationRunTable).filter_by(run_id=run.id).order_by(MigrationRunTable.source_schema, MigrationRunTable.source_table).all()
     errors = db.query(MigrationRowError).filter_by(run_id=run.id).order_by(MigrationRowError.created_at).limit(5000).all()
     events = db.query(MigrationRunEvent).filter_by(run_id=run.id).order_by(MigrationRunEvent.created_at).limit(10000).all()
+    pipeline_stages = db.query(MigrationRunStage).filter_by(run_id=run.id).order_by(MigrationRunStage.created_at).all()
+    pipeline_artifact = db.query(MigrationArtifact).filter_by(run_id=run.id).one_or_none()
     validation_events = db.query(MigrationRunEvent).filter_by(
         run_id=run.id, event_type="validation_finished"
     ).all()
@@ -219,6 +221,31 @@ def get_run_report(project_id: uuid.UUID, plan_id: uuid.UUID, run_id: uuid.UUID,
             "validation_status": run.validation_status, "mismatch_rows": run.mismatch_rows,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        },
+        "pipeline": {
+            "pipeline_version": run.pipeline_version,
+            "stage": run.stage,
+            "source_size_bytes": run.source_size_bytes,
+            "archive_size_bytes": run.archive_size_bytes,
+            "restored_size_bytes": run.restored_size_bytes,
+            "dump_duration_ms": run.dump_duration_ms,
+            "restore_duration_ms": run.restore_duration_ms,
+            "dump_throughput_mib_s": run.dump_throughput_mib_s,
+            "restore_throughput_mib_s": run.restore_throughput_mib_s,
+            "artifact": ({
+                "format": pipeline_artifact.archive_format,
+                "state": pipeline_artifact.state,
+                "bytes": pipeline_artifact.bytes,
+                "checksum_sha256": pipeline_artifact.checksum_sha256,
+                "manifest": pipeline_artifact.manifest,
+            } if pipeline_artifact else None),
+            "stages": [{
+                "stage": stage.stage, "status": stage.status, "attempt": stage.attempt,
+                "started_at": stage.started_at.isoformat() if stage.started_at else None,
+                "finished_at": stage.finished_at.isoformat() if stage.finished_at else None,
+                "exit_code": stage.exit_code, "error_code": stage.error_code,
+                "error_message": stage.error_message, "metrics": stage.metrics,
+            } for stage in pipeline_stages],
         },
         "tables": [{
             "source": f"{t.source_schema}.{t.source_table}",
