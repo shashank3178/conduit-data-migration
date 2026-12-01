@@ -8,8 +8,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 
-from app.db.session import SessionLocal
 from app.db.migrations import ensure_database_schema
+from app.db.session import SessionLocal
 from app.models.migration_pipeline import MigrationRunStage
 from app.models.migration_run import MigrationRun
 from app.services.migration_queue import claim_next_run, fail_retired_legacy_run, recover_stale_runs
