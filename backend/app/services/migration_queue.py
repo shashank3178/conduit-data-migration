@@ -40,13 +40,14 @@ def recover_stale_runs(stale_after_seconds: int = 600) -> int:
             MigrationRun.heartbeat_at < cutoff,
         ).all()
         for run in stale:
+            previous_worker_id = run.worker_id
             run.status = "queued"
             run.worker_id = None
             run.error_message = "Worker heartbeat expired; queued for durable stage recovery."
             db.add(MigrationRunEvent(
                 run_id=run.id,
                 event_type="worker_lease_expired",
-                details={"stage": run.stage, "worker_id": run.worker_id},
+                details={"stage": run.stage, "worker_id": previous_worker_id},
             ))
         db.commit()
         return len(stale)
