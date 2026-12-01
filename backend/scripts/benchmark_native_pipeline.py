@@ -21,7 +21,9 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+from cryptography.fernet import Fernet
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -29,8 +31,11 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 os.environ.setdefault("AUTH0_DOMAIN", "example.auth0.com")
 os.environ.setdefault("AUTH0_AUDIENCE", "https://api.example.local")
 os.environ.setdefault("AUTH0_ISSUER", "https://example.auth0.com/")
+if not os.environ.get("CONNECTION_ENCRYPTION_KEY"):
+    os.environ["CONNECTION_ENCRYPTION_KEY"] = Fernet.generate_key().decode("ascii")
 
-from app.services.native_migration_pipeline import _archive_manifest
+from app.services.native_migration_pipeline import _archive_manifest, _client_major, _preflight
+from app.services.connection_service import encrypt_password
 from app.services.native_migration_validation import validate_databases
 from app.services.postgres_archive import (
     DumpOptions,
@@ -91,6 +96,18 @@ def _drop_database(admin_dsn: str, database: str) -> None:
         )
         admin.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(database)))
 
+
+def _connection_record(dsn: str):
+    values = conninfo_to_dict(dsn)
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        host=values.get("host", "localhost"),
+        port=int(values.get("port", "5432")),
+        database=values["dbname"],
+        username=values["user"],
+        password_encrypted=encrypt_password(values.get("password", "")),
+        sslmode=values.get("sslmode", "prefer"),
+    )
 
 def _seed(dsn: str, rows: int, payload_bytes: int) -> dict:
     half = max(1, rows // 2)
@@ -156,6 +173,18 @@ def run_benchmark(admin_dsn: str, row_counts: list[int], jobs: int, payload_byte
             source_target = _target(source_dsn)
             destination_target = _target(destination_dsn)
             pipeline_started = time.perf_counter()
+            preflight_started = time.perf_counter()
+            preflight = _preflight(_connection_record(source_dsn), _connection_record(destination_dsn))
+            free_bytes = shutil.disk_usage(archive_root).free
+            if free_bytes < preflight["source_size_bytes"]:
+                raise RuntimeError("Benchmark artifact volume has less free space than the source database footprint.")
+            dump_client = subprocess.run([_tool("pg_dump"), "--version"], capture_output=True, text=True, check=True).stdout.strip()
+            restore_client = subprocess.run([_tool("pg_restore"), "--version"], capture_output=True, text=True, check=True).stdout.strip()
+            if _client_major(dump_client) != preflight["source_server_version_num"] // 10000:
+                raise RuntimeError("Benchmark pg_dump client major version does not match the source server.")
+            if _client_major(restore_client) != preflight["destination_server_version_num"] // 10000:
+                raise RuntimeError("Benchmark pg_restore client major version does not match the destination server.")
+            preflight_seconds = time.perf_counter() - preflight_started
             dump_seconds = _run(
                 "pg_dump",
                 build_pg_dump_args(source_target, DumpOptions(archive, jobs=jobs, compression=0)),
@@ -184,6 +213,9 @@ def run_benchmark(admin_dsn: str, row_counts: list[int], jobs: int, payload_byte
                 "restored_database_bytes": restored_bytes,
                 "archive_file_count": manifest["file_count"],
                 "archive_sha256": checksum,
+                "preflight_seconds": round(preflight_seconds, 3),
+                "preflight": preflight,
+                "artifact_storage_free_bytes": free_bytes,
                 "setup_seconds_excluded": round(setup_seconds, 3),
                 "dump_seconds": round(dump_seconds, 3),
                 "artifact_hash_seconds": round(checksum_seconds, 3),
