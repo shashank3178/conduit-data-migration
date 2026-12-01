@@ -303,7 +303,7 @@ export default function ExecutionPanel({ projectId, planId, planStatus }: {
         <p className="font-semibold text-slate-800">Selected PostgreSQL client toolchain</p>
         <p className="mt-1">pg_dump {preflightMetrics.pg_dump_version ?? "—"} · pg_restore {preflightMetrics.pg_restore_version ?? "—"}</p>
         <p>Effective parallel jobs: dump {preflightMetrics.effective_dump_jobs ?? "—"} · restore {preflightMetrics.effective_restore_jobs ?? "—"}</p>
-        {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
+        {(preflightMetrics.extensions ?? []).filter((extension: any) => extension.status === "version-mismatch").map((extension: any) => <p key={extension.name} className="mt-1 text-amber-700">Extension {extension.name}: source {extension.source_version}, destination {extension.destination_version}; verify provider compatibility.</p>)}\n        {(preflightMetrics.compatibility_warnings ?? []).map((warning: string, index: number) =>
           <p key={index} className="mt-1 text-amber-700">{warning}</p>)}
         <p className="mt-1">Conflict policy: {pipeline?.conflict_policy ?? "fail"} · Ownership: {pipeline?.ownership_mode ?? "current_user"} · ACLs: {pipeline?.privilege_mode ?? "omit"}</p>
       </div>}
