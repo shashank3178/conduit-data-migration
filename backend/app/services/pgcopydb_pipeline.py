@@ -52,6 +52,20 @@ def resolve_pgcopydb() -> tuple[str, str]:
     return str(Path(executable).resolve()), version
 
 
+def _check_pgcopydb_server_compatibility(version_output: str, source_major: int, target_major: int) -> None:
+    match = re.search(r"compatible with Postgres\\s+([0-9,\\s]+)", version_output, re.IGNORECASE)
+    if not match:
+        return
+    supported = {int(value) for value in re.findall(r"\\d+", match.group(1))}
+    unsupported = sorted({source_major, target_major} - supported)
+    if unsupported:
+        raise RuntimeError(
+            "The installed pgcopydb/libpq build does not advertise compatibility with PostgreSQL "
+            + ", ".join(map(str, unsupported))
+            + f". Advertised server majors: {', '.join(map(str, sorted(supported)))}."
+        )
+
+
 def _pguri(record: DatabaseConnection) -> str:
     user = quote(record.username, safe="")
     host = record.host
@@ -368,7 +382,7 @@ def execute_pgcopydb_run(run_id: uuid.UUID, worker_id: str | None = None) -> Non
         source_major, target_major = source_version // 10000, target_version // 10000
         if target_major < source_major:
             raise RuntimeError("pgcopydb supports same-major or forward-major migrations; downgrade migrations require a separate schema/type conversion workflow.")
-        compatibility = "same-major" if source_major == target_major else "forward-cross-major"
+        _check_pgcopydb_server_compatibility(version, source_major, target_major)\n        compatibility = "same-major" if source_major == target_major else "forward-cross-major"
         extensions = _extension_report(source, target)
         src_capacity = _capacity(source)
         dst_capacity = _capacity(target)
