@@ -180,6 +180,12 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND NOT has_sequence_privilege(c.oid, 'SELECT')
         """).fetchone()[0])
+        foreign_tables = int(source.execute("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'f'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        """).fetchone()[0])
         source_extensions = dict(source.execute(
             "SELECT extname, extversion FROM pg_extension ORDER BY extname"
         ).fetchall())
@@ -249,6 +255,11 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         raise ValueError(f"Source role cannot SELECT from {unreadable_tables} regular table(s); pg_dump requires read access.")
     if unreadable_sequences:
         raise ValueError(f"Source role cannot SELECT from {unreadable_sequences} sequence(s); pg_dump requires sequence access.")
+    if foreign_tables:
+        raise ValueError(
+            f"Source database contains {foreign_tables} foreign table(s). Foreign table data is not included by default; "
+            "detach or separately migrate foreign data before using the native archive pipeline."
+        )
     if not destination_info[5]:
         raise ValueError("Destination role requires CREATE privilege on the target database.")
     missing_extensions = [
@@ -275,6 +286,7 @@ def _preflight(source_record: DatabaseConnection, destination_record: DatabaseCo
         "destination_user_objects": int(destination_info[4]),
         "source_tables_without_select": unreadable_tables,
         "source_sequences_without_select": unreadable_sequences,
+        "source_foreign_tables": foreign_tables,
         "source_extensions": source_extensions,
         "destination_create_privilege": bool(destination_info[5]),
     }
