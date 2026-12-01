@@ -24,6 +24,7 @@ def test_dump_builder_uses_directory_archive_and_parallel_jobs(tmp_path):
 
     assert "--format=directory" in args
     assert "--jobs=6" in args
+    assert "--compress=0" in args
     assert f"--file={archive}" in args
     assert args[args.index("--schema") + 1] == "sales"
     assert args[args.index("--schema", args.index("--schema") + 1) + 1] == "audit"
