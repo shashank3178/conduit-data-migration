@@ -207,3 +207,14 @@ Install PostgreSQL client binaries compatible with the source and destination se
 - Database round-trip latency is measured with a `SELECT 1` probe after connecting. It is a baseline RTT measurement, not continuous packet-level latency.
 - The UI therefore labels byte progress and ETA as approximate. For exact wire throughput, instrument the worker's client socket/driver layer or use database/network telemetry from the hosting provider.
 - `CONDUIT_WORKER_CONCURRENCY` controls concurrent migration jobs per worker process (default 1, maximum 32). Increase gradually; concurrency multiplies source, destination, and metadata connection demand. Multiple worker processes remain supported through the durable `SKIP LOCKED` queue.
+
+
+## Streaming migration engine (Phase 3)
+
+The registered `pgcopydb_stream_v1` engine is an optional full-database logical streaming path alongside the default `pg_dump_restore_v1` archive engine. It uses pgcopydb for direct COPY streaming, parallel table workers, parallel index/constraint creation, same-table splitting for oversized relations, sequence/large-object handling, and extension-aware TimescaleDB/Citus hooks. The engine supports cross-major PostgreSQL migrations without requiring source and destination major versions to match; schema and extension compatibility must still be verified.
+
+Install pgcopydb on the worker host (Debian/Ubuntu with PGDG: `sudo apt-get install pgcopydb`; macOS: `brew install pgcopydb`). Configure `CONDUIT_PGCOPYDB_PATH` if the executable is not on PATH. Native Windows workers are not supported by upstream pgcopydb; use WSL2 or a Linux worker host. This does not introduce a Docker dependency. The API and worker can be on separate hosts if the worker can reach metadata PostgreSQL, source/destination databases, and the persistent `CONDUIT_PGCOPYDB_WORK_ROOT`.
+
+The execution UI lets operators choose the engine and set table/index concurrency and the large-table split threshold. Zero job counts use adaptive defaults bounded by database connection headroom and CPU capacity. Run progress is persisted as migration events and stage metrics; pgcopydb's SQLite work catalog and logs are retained for resume/diagnostics. Resuming after a lost snapshot uses pgcopydb's `--resume --not-consistent` mode, so strict point-in-time consistency requires source write quiescence or a separately configured CDC/cutover workflow. Phase 3 does not enable `--follow` or claim zero-downtime replication.
+
+See [Migration execution](docs/MIGRATION_EXECUTION.md#pgcopydb-streaming-execution-pgcopydb_stream_v1) for installation, environment settings, compatibility caveats, extension requirements and recovery behaviour.
